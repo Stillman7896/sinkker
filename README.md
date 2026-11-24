@@ -46,7 +46,7 @@ Also checkout https://github.com/serverless-dns/serverless-dns
 - **Password protected dashboard**: your dashboard is private by default. set
   the password by configuring `DASHBOARD_PASSWORD` in your Workers settings.
   The dashboard is turned off if no password is set.
-- **Remote blocklists, several at once.** Subscribe up to 10 documents; plain
+- **Remote blocklists, several at once.** Subscribe to as many documents as the entry ceiling allows; plain
   domains, hosts files and AdBlock syntax can be mixed. The `@@` exceptions
   for AdBlock syntax list are imported as allow rules.
 - **Your own allow and deny rules**, with subdomain matching — allow

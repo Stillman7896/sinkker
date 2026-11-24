@@ -65,6 +65,14 @@ and is shared across every colo.
 | `cnameUncloaking` | `false` | `settings:main` |
 | `tifProtection` | `false` | `settings:main` |
 | `blocklistUrls` | `null` (deploy var) | `settings:main` |
+| `blocklistPreset` | `''` | `settings:main` |
+| `blocklistNsfw` | `false` | `settings:main` |
+| `blocklistSocial` | `false` | `settings:main` |
+| `blocklistGambling` | `false` | `settings:main` |
+| `blocklistDoh` | `false` | `settings:main` |
+| `blocklistDynDns` | `false` | `settings:main` |
+| `blocklistHoster` | `false` | `settings:main` |
+| `blocklistCustomUrls` | `[]` | `settings:main` |
 | `blocklistPreset` | `''` (custom/deploy) | `settings:main` |
 | `blocklistNsfw` | `false` | `settings:main` |
 | `blocklistSocial` | `false` | `settings:main` |
@@ -100,6 +108,13 @@ stored blob cannot be read — overwriting it with defaults would be worse.
   page that embedded the tracker — that is why the toggle defaults to off.
 - Each isolate fetches the list at most once per 6 h; a failed fetch never
   blocks DNS.
+
+### Pending changes and manual build
+
+Saving a preset, category switch, or custom URL writes settings immediately,
+but it does **not** rebuild the blocklist chunks on every click. The worker keeps
+serving the last applied list and marks the panel as pending. Updates are applied
+by the daily cron trigger or by pressing **Build now** in the dashboard.
 
 ### Threat feed (TIF) blocking (`tifProtection`, default OFF)
 
@@ -246,10 +261,10 @@ deletable like any other — and saving the list persists the default alongside
 it. The dashboard's **Filter lists** tab manages all of this: add/remove URLs,
 one **Reload** button that revalidates every subscription against its origin
 (conditional fetch, an unchanged document costs a single 304), and a warning
-label when the merged `total` passes `BLOCKLIST_ENTRY_LIMIT` (1,000,000)
+label when the merged `total` passes `BLOCKLIST_ENTRY_LIMIT` (800,000)
 entries — beyond that the free plan's isolate memory can be exhausted. The same
 budget is enforced on the worker, not just signalled: a single document over
-`MAX_SOURCE_ENTRIES` (400,000) or `MAX_SOURCE_BYTES` (24 MB) is refused before
+`MAX_SOURCE_ENTRIES` (800,000) or `MAX_SOURCE_BYTES` (24 MB) is refused before
 its parse (the previous copy keeps answering, the reason is shown on the
 subscription row and `/healthz`), and a new subscription is refused while the
 merged total is already at the entry limit. Those two lines are the CPU story —

@@ -269,9 +269,34 @@ async function rebuildBlocklist(kv) {
 
 /** Fetch every subscription, rebuild chunks when anything changed. */
 /** @param {Env} env @param {KVLike} kv @param {ExecutionContext} [ctx] */
-async function refreshBlocklist(env, kv, ctx) {
-  const urls = await blocklistUrls(env);
-  if (!urls.length) return;
+/** Stable signature for a URL set. */
+/** @param {Iterable<string>} urls @returns {string} */
+function blocklistSig(urls) {
+  return Array.from(urls).sort().join('\n');
+}
+
+/** @returns {string} */
+function appliedBlocklistSig() {
+  return blocklistSig((blocklist.sources || []).map((s) => s.url));
+}
+
+/**
+ * Fetch/rebuild a specific URL set.
+ * force=true is manual Build now or cron; it surfaces failures.
+ * force=false is hot-path/background and preserves the last good list.
+ * @param {Env} env @param {KVLike} kv @param {ExecutionContext|undefined} ctx
+ * @param {boolean} [force] @param {string[]} [urls]
+ */
+async function refreshBlocklist(env, kv, ctx, force = false, urls) {
+  const list = Array.isArray(urls) ? urls : await blocklistUrls(env);
+  urls = Array.from(new Set(list));
+
+  if (!urls.length) {
+    if (!force && blocklist.version >= 0) return;
+    const meta = await pipeRebuild(kv, 'bl', { entries: [], exceptions: [], sources: [] });
+    await blocklist.loadFromKV(kv, meta);
+    return;
+  }
 
   if (env.BL_BUILDER) {
     try {
@@ -287,16 +312,13 @@ async function refreshBlocklist(env, kv, ctx) {
 
       const msg = (data && data.error) || ('DO build failed HTTP ' + res.status);
       console.error('[bl-builder] DO build failed:', msg);
-
-      // Stale-if-error: a previously published chunk set is better than no DNS filtering.
+      if (force) throw new Error(msg);
       if (blocklist.version >= 0) return;
-
       throw new Error(msg);
     } catch (e) {
       console.error('[bl-builder] exception:', e instanceof Error ? e.message : e);
-
+      if (force) throw e;
       if (blocklist.version >= 0) return;
-
       throw e;
     }
   }
@@ -304,7 +326,7 @@ async function refreshBlocklist(env, kv, ctx) {
   await legacyRefreshBlocklist(env, kv, ctx, urls);
 }
 
-/** Legacy inline refresh for deployments without BL_BUILDER DO */
+/** Legacy inline refresh for deployments without BL_BUILDER. */
 /** @param {Env} env @param {KVLike} kv @param {ExecutionContext|undefined} ctx @param {string[]} urls */
 async function legacyRefreshBlocklist(env, kv, ctx, urls) {
   failedSources.clear();
@@ -318,6 +340,7 @@ async function legacyRefreshBlocklist(env, kv, ctx, urls) {
     failedSources.set(urls[i], msg);
     if (!firstError) firstError = r.reason;
   }
+
   if (!stagedSources.size) {
     if (refusedSources.size) {
       /** @type {BlobSource[]} */
@@ -327,8 +350,8 @@ async function legacyRefreshBlocklist(env, kv, ctx, urls) {
           if (!refusedSources.has(r.url)) rows.push(r);
         }
       }
-      for (const [url, msg] of refusedSources) {
-        rows.push({ url, entries: 0, loadedAt: Date.now(), error: msg, etag: null, exItems: [] });
+      for (const [u, msg] of refusedSources) {
+        rows.push({ url: u, entries: 0, loadedAt: Date.now(), error: msg, etag: null, exItems: [] });
       }
       if (blocklist.version >= 0) {
         const cur = await kv.get('bl:meta', 'json');
@@ -345,17 +368,16 @@ async function legacyRefreshBlocklist(env, kv, ctx, urls) {
     if (blocklist.version < 0 && firstError) throw firstError;
     return;
   }
+
   await rebuildBlocklist(kv);
   if (blocklist.version < 0 && firstError) throw firstError;
 }
 
 /**
- * Hot path: warm isolate + unchanged subscriptions = no-op beyond a settings
- * read; cold isolate = one KV meta read (chunks only when the version moved);
- * stale meta = background refresh; changed subscriptions or first deploy
- * rebuild inline.
+ * Hot path. Saved list changes do not rebuild here: they stay pending until
+ * manual Build now or the scheduled cron force-refresh.
+ * @param {Env} env @param {ExecutionContext|undefined} ctx @param {boolean} [force]
  */
-/** @param {Env} env @param {ExecutionContext} [ctx] @param {boolean} [force] */
 async function ensureBlocklist(env, ctx, force = false) {
   ensureKv(env);
   const kv = boundKv || volatileKvFor(env);
@@ -363,28 +385,41 @@ async function ensureBlocklist(env, ctx, force = false) {
     blocklist.reset();
     lastBlKv = kv;
   }
-  if (!force && blocklist.version > 0 && (await subscriptionsUnchanged(env))) return;
+
+  const desired = await blocklistUrls(env);
+  const desiredSig = blocklistSig(desired);
+
+  if (!force && blocklist.version >= 0) {
+    if (appliedBlocklistSig() === desiredSig) {
+      if (Date.now() - blocklist.loadedAt >= BLOCKLIST_STALE_MS) {
+        bg(ctx, refreshBlocklist(env, kv, ctx, false, (blocklist.sources || []).map((s) => s.url)).catch(() => {}));
+      }
+      return;
+    }
+
+    // Pending subscription change: keep serving the last applied list.
+    if (Date.now() - blocklist.loadedAt >= BLOCKLIST_STALE_MS) {
+      bg(ctx, refreshBlocklist(env, kv, ctx, false, (blocklist.sources || []).map((s) => s.url)).catch(() => {}));
+    }
+    return;
+  }
+
   if (!force) {
     const ok = await blocklist.loadMeta(kv);
     if (ok) {
-      if (Date.now() - blocklist.loadedAt >= BLOCKLIST_STALE_MS) {
-        bg(ctx, refreshBlocklist(env, kv, ctx).catch(() => {}));
+      if (appliedBlocklistSig() === desiredSig) {
+        if (Date.now() - blocklist.loadedAt >= BLOCKLIST_STALE_MS) {
+          bg(ctx, refreshBlocklist(env, kv, ctx, false, (blocklist.sources || []).map((s) => s.url)).catch(() => {}));
+        }
         return;
       }
-      if (await subscriptionsUnchanged(env)) return;
+      // Meta exists but desired changed: pending, do not rebuild on DNS path.
+      return;
     }
   }
-  await refreshBlocklist(env, kv, ctx);
-}
 
-/** True when the configured subscriptions match the loaded source rows. */
-/** @param {Env} env @returns {Promise<boolean>} */
-async function subscriptionsUnchanged(env) {
-  const urls = await blocklistUrls(env);
-  const known = blocklist.sources.map((r) => r.url);
-  return urls.length === known.length && urls.every((u) => known.indexOf(u) !== -1);
+  await refreshBlocklist(env, kv, ctx, force, desired);
 }
-
 
 // ---- CNAME uncloaking (opt-in toggle; list auto-loaded per isolate) ----
 
@@ -703,7 +738,7 @@ function configEpoch(settings, upstream, fallback) {
     '|' + (fallback ? fallback.url : 'off') +
     // Subscribing, replacing or dropping a list changes what a name resolves
     // to, so a verdict cached under the old set must never be served again.
-    '|bl:' + (Array.isArray(settings.blocklistUrls) ? settings.blocklistUrls.join(',') : 'default');
+    '|bl:' + (settings.blocklistPreset || '') + '|' + (Array.isArray(settings.blocklistUrls) ? settings.blocklistUrls.join(',') : 'default') + '|' + (Array.isArray(settings.blocklistCustomUrls) ? settings.blocklistCustomUrls.join(',') : '') + '|' + [settings.blocklistNsfw, settings.blocklistSocial, settings.blocklistGambling, settings.blocklistDoh, settings.blocklistDynDns, settings.blocklistHoster].map(Boolean).join(',')
 }
 
 /**
@@ -1131,7 +1166,7 @@ export default {
         upstream,
         upstreamUrl: upstream.url,
         fallback: fallback ? { label: fallback.label, url: fallback.url, source: fallback.source } : null,
-        blocklistUrlLimit: MAX_BLOCKLIST_URLS,
+        blocklistUrlLimit: Number.isFinite(MAX_BLOCKLIST_URLS) ? MAX_BLOCKLIST_URLS : null,
         blocklistEntryLimit: BLOCKLIST_ENTRY_LIMIT,
         resetArmed: isConfigured(env),
         dashboardConfigured:
@@ -1191,8 +1226,8 @@ export default {
 
     return new Response('Method Not Allowed', { status: 405 });
   },
-  /** @param {any} event @param {Env} env @param {ExecutionContext} ctx */
-  async scheduled(event, env, ctx) {
+  /** @param {any} _event @param {Env} env @param {ExecutionContext} ctx */
+  async scheduled(_event, env, ctx) {
     ctx.waitUntil(Promise.all([
       ensureBlocklist(env, ctx, true),
       callTifBuilder(env).catch(() => {}),

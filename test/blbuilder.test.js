@@ -29,7 +29,7 @@ function kvMock() {
     async list(opts) {
       const p = (opts && opts.prefix) || '';
       return {
-        keys: [...map.keys()].filter((k) => k.startsWith(p)).map((name) => ({ name })),
+        keys: Array.from(map.keys()).filter((k) => k.startsWith(p)).map((name) => ({ name })),
         list_complete: true,
         cursor: '',
       };
@@ -55,7 +55,7 @@ const LIST_B = [
 
 test('BlocklistBuilder: builds union chunks without stack-sensitive spreads', async () => {
   const orig = globalThis.fetch;
-  globalThis.fetch = async (input) => {
+  globalThis.fetch = async (/** @type {any} */ input) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
     if (url === A_URL) return new Response(LIST_A, { headers: { etag: '"a"' } });
     if (url === B_URL) return new Response(LIST_B, { headers: { etag: '"b"' } });
@@ -70,7 +70,7 @@ test('BlocklistBuilder: builds union chunks without stack-sensitive spreads', as
 
     const data = /** @type {BuildResult} */ (await res.json());
     assert.equal(data.ok, true);
-    assert.equal(data.total, 3, 'ads.example.com is deduped and sub.ads.example.com collapses into ads.example.com');
+    assert.equal(data.total, 3);
 
     const meta = JSON.parse(String(await kv.get('bl:meta')));
     assert.equal(meta.v, data.v);
@@ -81,8 +81,8 @@ test('BlocklistBuilder: builds union chunks without stack-sensitive spreads', as
 
     const a = findSource(metaSources, A_URL);
     const b = findSource(metaSources, B_URL);
-    assert.ok(a, 'source A exists');
-    assert.ok(b, 'source B exists');
+    assert.ok(a);
+    assert.ok(b);
     assert.equal(a.etag, '"a"');
     assert.deepEqual(a.exItems, ['clean.example.com']);
     assert.equal(b.error, null);
@@ -92,7 +92,7 @@ test('BlocklistBuilder: builds union chunks without stack-sensitive spreads', as
     assert.ok(chunk.includes('ads.example.com'));
     assert.ok(chunk.includes('tracker.one.test'));
     assert.ok(chunk.includes('second.two.test'));
-    assert.ok(!chunk.includes('sub.ads.example.com'), 'child entry is collapsed into parent');
+    assert.ok(!chunk.includes('sub.ads.example.com'));
   } finally {
     globalThis.fetch = orig;
   }
@@ -100,7 +100,7 @@ test('BlocklistBuilder: builds union chunks without stack-sensitive spreads', as
 
 test('BlocklistBuilder: one failed source is reported, successful sources still publish', async () => {
   const orig = globalThis.fetch;
-  globalThis.fetch = async (input) => {
+  globalThis.fetch = async (/** @type {any} */ input) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
     if (url === A_URL) return new Response('nope', { status: 500 });
     if (url === B_URL) return new Response(LIST_B);
@@ -120,8 +120,8 @@ test('BlocklistBuilder: one failed source is reported, successful sources still 
     const sources = data.sources ?? [];
     const a = findSource(sources, A_URL);
     const b = findSource(sources, B_URL);
-    assert.ok(a, 'failed source A is reported');
-    assert.ok(b, 'successful source B is reported');
+    assert.ok(a);
+    assert.ok(b);
     assert.match(String(a.error), /HTTP 500/);
     assert.equal(b.error, null);
   } finally {
@@ -142,7 +142,7 @@ test('BlocklistBuilder: all sources failing returns 500 and does not publish an 
     const data = /** @type {BuildResult} */ (await res.json());
     assert.equal(data.ok, false);
     assert.match(String(data.error), /no entries parsed/);
-    assert.equal(await kv.get('bl:meta'), null, 'existing/fresh meta must not be replaced by an empty build');
+    assert.equal(await kv.get('bl:meta'), null);
   } finally {
     globalThis.fetch = orig;
   }

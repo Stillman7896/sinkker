@@ -1030,6 +1030,19 @@ test('blocklist URL change rotates the config epoch: no stale allow is served', 
   });
   assert.equal(saved.status, 200);
 
+  // Saving writes settings only — the applied list rotates on the scheduled
+  // cron build or a manual “Build now” (docs/configuration.md). The epoch
+  // already rotated, so the cached allow above is invalidated immediately.
+  const pending = await (await worker.fetch(new Request('https://worker.test/api/blocklists', {
+    headers: { Cookie: cookie },
+  }), env)).json();
+  assert.equal(pending.pending, true, 'the panel shows the change is not applied yet');
+
+  const built = await worker.fetch(new Request('https://worker.test/api/blocklists/refresh', {
+    method: 'POST', headers: { Cookie: cookie },
+  }), env);
+  assert.equal(built.status, 200, 'Build now applies the new URL set');
+
   const after = await dohGet(env, buildQuery('epoch.blocker.com'));
   const afterBody = new Uint8Array(await after.arrayBuffer());
   assert.equal(afterBody[3] & 0x0f, 3,

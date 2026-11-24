@@ -90,8 +90,8 @@ deleting them only frees namespace clutter.
 | Dashboard shows a "not configured" message, never asks for a password | `DASHBOARD_PASSWORD` is not set | `wrangler secret put DASHBOARD_PASSWORD` |
 | Every query returns SERVFAIL | Upstream dead, or a saved ODoH relay stopped working | Settings → Test connection; if ODoH, test a plain DoH preset or clear the relay |
 | Resolver answers `503`, `/healthz` lists `problems[]` | No blocklist document could be loaded (all subscriptions failed) | Filter lists → Reload; check the per-row fetch error; fix the URL or add a working subscription |
-| A subscription row shows an over-limit error | Document over `MAX_SOURCE_ENTRIES` (400k) or `MAX_SOURCE_BYTES` (24 MB) | Use a smaller list variant; the previous copy keeps answering meanwhile |
-| New subscription refused | Merged entries already at `BLOCKLIST_ENTRY_LIMIT` (1,000,000) | Remove or shrink a subscription first |
+| A subscription row shows an over-limit error | Document over `MAX_SOURCE_ENTRIES` (800k) or `MAX_SOURCE_BYTES` (24 MB) | Use a smaller list variant; the previous copy keeps answering meanwhile |
+| New subscription refused | Merged entries already at `BLOCKLIST_ENTRY_LIMIT` (800,000) | Remove or shrink a subscription first |
 | A setting changed on one device shows the old value elsewhere | Normal propagation: isolates cache settings for 30 s | Wait ~30 s; not a bug |
 | A blocked response type did not change immediately | Answers are cached; the chosen value is part of the cache key | Takes effect on the next uncached query; up to 300 s for held answers |
 | Logs tab is empty but the resolver works | D1 binding `LOGS` missing, or logging turned off | Configure the D1 binding; check `logPassed` / log retention in Settings |

@@ -56,7 +56,6 @@ interface Env {
   /** Durable Object that builds the TIF filter + chunks (see tifdo.js). */
   TIF_BUILDER?: { fetch(request: Request): Promise<Response> };
   BL_BUILDER?: DurableObjectNamespace;
-
 }
 
 /** How a blocked query is answered (see buildBlockedResponse in dns.js). */
@@ -64,6 +63,7 @@ type BlockedResponseType = 'nxdomain' | 'refused' | 'null_ip' | 'nodata';
 
 /** Persistent filter settings blob (stored as settings:main KV JSON). */
 interface FilterSettings {
+
   rebindProtection: boolean;
   idnBlock: boolean;
   tldBlock: boolean;
@@ -97,6 +97,10 @@ interface FilterSettings {
   blocklistNsfw: boolean;
   blocklistSocial: boolean;
   blocklistGambling: boolean;
+  blocklistDoh: boolean;
+  blocklistDynDns: boolean;
+  blocklistHoster: boolean;
+  blocklistCustomUrls: string[];
 }
 
 /** One response route: a fixed answer for a domain and its subdomains. */

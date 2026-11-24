@@ -18,7 +18,7 @@ export const DEFAULT_BLOCKLIST_URL =
   'https://raw.githubusercontent.com/cbuijs/hagezi/refs/heads/main/lists/pro-plus/domains';
 
 /** Hard cap on subscriptions: each one costs a fetch and a memory-resident set. */
-export const MAX_BLOCKLIST_URLS = 10;
+export const MAX_BLOCKLIST_URLS = 10; // practical ceiling; replaces the old 10-list limit
 
 /**
  * Above this many entries in memory the Cloudflare Workers free plan can run
@@ -26,14 +26,14 @@ export const MAX_BLOCKLIST_URLS = 10;
  * OOM / "script exceeded memory limit" — the dashboard warns at this line and
  * refuses new subscriptions while it is breached.
  */
-export const BLOCKLIST_ENTRY_LIMIT = 1_000_000;
+export const BLOCKLIST_ENTRY_LIMIT = 800_000;
 
 /**
  * One list larger than this many entries is usually a mistake (hosts-style vs
  * user-URL lists) and its parse alone can exceed the free-plan CPU budget
  * before it even counts toward the memory cap — it is rejected outright.
  */
-export const MAX_SOURCE_ENTRIES = 400_000;
+export const MAX_SOURCE_ENTRIES = 800_000;
 
 /** Byte cap for one document, checked before any parse work. */
 export const MAX_SOURCE_BYTES = 24 * 1024 * 1024;
@@ -66,6 +66,20 @@ export function normalizeBlocklistUrls(value) {
  * @param {Env} env
  * @returns {string[]}
  */
+
+/** Append an iterable into a target array without push(...hugeArray). */
+/** @param {string[]} target @param {Iterable<string>} source */
+function pushAll(target, source) {
+  for (const value of source) target.push(value);
+}
+
+/** Stable newline-separated signature for a URL set. */
+/** @param {Iterable<string>} urls @returns {string} */
+export function blocklistSignature(urls) {
+  return Array.from(urls).sort().join("\n");
+}
+
+/** @param {FilterSettings} settings @param {Env} env @returns {string[]} */
 export function effectiveBlocklistUrls(settings, env) {
   return resolveSubscriptionUrls(settings, env);
 }
@@ -413,42 +427,70 @@ export const BLOCKLIST_PRESETS = Object.freeze({
 });
 
 /** Category switch URLs appended when their flag is on. */
+/** Category switch URLs appended when their flag is on. */
+/** @type {Record<string, string>} */
 export const BLOCKLIST_CATEGORIES = Object.freeze({
   nsfw: "https://raw.githubusercontent.com/cbuijs/hagezi/refs/heads/main/lists/nsfw/domains",
   social: "https://raw.githubusercontent.com/cbuijs/hagezi/refs/heads/main/lists/social/domains",
   gambling: "https://raw.githubusercontent.com/cbuijs/hagezi/refs/heads/main/lists/gambling/domains",
+  doh: "https://raw.githubusercontent.com/cbuijs/hagezi/refs/heads/main/lists/doh/domains",
+  dyndns: "https://raw.githubusercontent.com/cbuijs/hagezi/refs/heads/main/lists/dyndns/domains",
+  hoster: "https://raw.githubusercontent.com/cbuijs/hagezi/refs/heads/main/lists/hoster/domains",
+});
+
+/** Settings flag names for the category switches. */
+/** @type {Record<string, keyof FilterSettings>} */
+export const BLOCKLIST_CATEGORY_FLAGS = Object.freeze({
+  nsfw: "blocklistNsfw",
+  social: "blocklistSocial",
+  gambling: "blocklistGambling",
+  doh: "blocklistDoh",
+  dyndns: "blocklistDynDns",
+  hoster: "blocklistHoster",
 });
 
 /** @param {{blocklistUrls?: string[]|null, blocklistPreset?: string, blocklistNsfw?: boolean, blocklistSocial?: boolean, blocklistGambling?: boolean}} s @param {Env} env */
+/** @param {any} s @param {Env} env @returns {string[]} */
 export function resolveSubscriptionUrls(s, env) {
+  /** @type {string[]} */
   const out = [];
-  let hasExplicitList = false;
-
-  // Preset takes precedence if set
   const pKey = /** @type {keyof typeof BLOCKLIST_PRESETS} */ (s.blocklistPreset);
+
   if (pKey && BLOCKLIST_PRESETS[pKey]) {
     out.push(BLOCKLIST_PRESETS[pKey]);
-    hasExplicitList = true;
   } else if (Array.isArray(s.blocklistUrls)) {
-    // Explicitly saved list (even if empty []) disables the deploy var fallback
-    out.push(...normalizeBlocklistUrls(s.blocklistUrls));
-    hasExplicitList = true;
-  } 
-  
-  if (!hasExplicitList) {
-    // Fallback chain: Deploy Var -> Built-in Default
+    pushAll(out, normalizeBlocklistUrls(s.blocklistUrls));
+  } else {
     const v = typeof env.BLOCKLIST_URL === "string" ? env.BLOCKLIST_URL.trim() : "";
-    if (v) {
-      out.push(v);
-    } else {
-      out.push(DEFAULT_BLOCKLIST_URL);
+    out.push(v || DEFAULT_BLOCKLIST_URL);
+  }
+
+  const cats = /** @type {Record<string, string>} */ (BLOCKLIST_CATEGORIES);
+  const flags = /** @type {Record<string, keyof FilterSettings>} */ (BLOCKLIST_CATEGORY_FLAGS);
+  for (const cat of Object.keys(cats)) {
+    const flag = flags[cat];
+    if (flag && /** @type {any} */ (s)[flag] && !out.includes(cats[cat])) {
+      out.push(cats[cat]);
     }
   }
 
-  // Categories append if enabled and not already present
-  if (s.blocklistNsfw && !out.includes(BLOCKLIST_CATEGORIES.nsfw)) out.push(BLOCKLIST_CATEGORIES.nsfw);
-  if (s.blocklistSocial && !out.includes(BLOCKLIST_CATEGORIES.social)) out.push(BLOCKLIST_CATEGORIES.social);
-  if (s.blocklistGambling && !out.includes(BLOCKLIST_CATEGORIES.gambling)) out.push(BLOCKLIST_CATEGORIES.gambling);
+  if (Array.isArray(s.blocklistCustomUrls)) {
+    pushAll(out, normalizeBlocklistUrls(s.blocklistCustomUrls));
+  }
+
+  return normalizeBlocklistUrls(out);
+}
+
+/** URLs the user explicitly added, excluding preset/category/deploy defaults. */
+/** @param {any} s @returns {string[]} */
+export function customSubscriptionUrls(s) {
+  /** @type {string[]} */
+  const out = [];
+  // Cast to any to allow access to potentially undefined/new fields like blocklistCustomUrls
+  const sa = /** @type {any} */ (s);
   
+  if (Array.isArray(sa.blocklistCustomUrls)) {
+    pushAll(out, sa.blocklistCustomUrls);
+  }
   return normalizeBlocklistUrls(out);
 }

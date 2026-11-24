@@ -1051,7 +1051,7 @@ test('blocklists: the deploy default is one ordinary, deletable entry', async ()
   assert.equal(j.total, 2, 'total is what the memory warning reads');
   assert.equal(j.totalExceptions, 1);
   assert.equal(j.maxUrls, MAX_BLOCKLIST_URLS);
-  assert.equal(j.entryLimit, 1_000_000);
+  assert.equal(j.entryLimit, 800_000);
 
   // The same payload rides along with the settings the dashboard boots from.
   const boot = await (await call(ctx, env, '/api/settings', { cookie })).json();

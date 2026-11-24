@@ -12,7 +12,11 @@ import { normalizeRoute } from './routing.js';
 import { normalizeTld, normalizeKeyword, normalizeRegex } from './lists.js';
 import {
   effectiveBlocklistUrls,
+  customSubscriptionUrls,
+  blocklistSignature,
   BLOCKLIST_PRESETS,
+  BLOCKLIST_CATEGORIES,
+  BLOCKLIST_CATEGORY_FLAGS,
   normalizeBlocklistUrls,
   MAX_BLOCKLIST_URLS,
   BLOCKLIST_ENTRY_LIMIT,
@@ -50,34 +54,73 @@ function fallbackOf(settings, env) {
  * @param {Env} env
  * @param {ApiCtx} ctx
  */
-function blocklistPayload(settings, env, ctx) {
+/**
+ * The blocklist panel payload: desired subscriptions, custom-only rows,
+ * pending state, and per-source numbers. This deliberately does not rebuild.
+ * @param {FilterSettings} settings
+ * @param {Env} env
+ * @param {ApiCtx} ctx
+ */
+async function blocklistPayload(settings, env, ctx) {
+  if (ctx.blocklist && /** @type {any} */ (ctx.blocklist).version < 0 && env.RULES && typeof /** @type {any} */ (ctx.blocklist).loadMeta === 'function') {
+    await /** @type {any} */ (ctx.blocklist).loadMeta(env.RULES).catch(() => {});
+  }
+
   const urls = effectiveBlocklistUrls(settings, env);
-  const stored = Array.isArray(settings.blocklistUrls);
-  const loaded = new Map((ctx.blocklist ? ctx.blocklist.listSources() : []).map((s) => [s.url, s]));
+  const customUrls = customSubscriptionUrls(settings);
+  const customSet = new Set(customUrls);
+  const sourceRows = ctx.blocklist ? ctx.blocklist.listSources() : [];
+  const loaded = new Map(sourceRows.map((s) => [s.url, s]));
+
+  const desiredSig = blocklistSignature(urls);
+  const appliedSig = blocklistSignature(sourceRows.map((s) => s.url));
+
+  const subscriptions = urls.map((url) => {
+    const s = loaded.get(url);
+    return {
+      url,
+      entries: s ? s.entries : 0,
+      exceptions: s ? s.exceptions : 0,
+      loadedAt: s ? s.loadedAt : 0,
+      error: s ? s.error : null,
+      source: customSet.has(url) ? 'custom' : (Array.isArray(settings.blocklistUrls) ? 'saved' : 'deploy'),
+    };
+  });
+
+  const customSubscriptions = customUrls.map((url) => {
+    const s = loaded.get(url);
+    return {
+      url,
+      entries: s ? s.entries : 0,
+      exceptions: s ? s.exceptions : 0,
+      loadedAt: s ? s.loadedAt : 0,
+      error: s ? s.error : null,
+      source: 'custom',
+    };
+  });
+
+  /** @type {Record<string, boolean>} */
+  const categories = {};
+  const cats = /** @type {Record<string, string>} */ (BLOCKLIST_CATEGORIES);
+  const flags = /** @type {Record<string, keyof FilterSettings>} */ (BLOCKLIST_CATEGORY_FLAGS);
+  for (const cat of Object.keys(cats)) {
+    const flag = flags[cat];
+    categories[cat] = Boolean(flag && settings[flag]);
+  }
 
   return {
-    subscriptions: urls.map((url) => {
-      const s = loaded.get(url);
-      return {
-        url,
-        entries: s ? s.entries : 0,
-        exceptions: s ? s.exceptions : 0,
-        loadedAt: s ? s.loadedAt : 0,
-        error: s ? s.error : null,
-        source: stored ? 'saved' : 'deploy',
-      };
-    }),
+    subscriptions,
+    customSubscriptions,
     total: ctx.blocklist ? ctx.blocklist.size : 0,
     totalExceptions: ctx.blocklist ? ctx.blocklist.exceptionSize : 0,
     maxUrls: MAX_BLOCKLIST_URLS,
     entryLimit: BLOCKLIST_ENTRY_LIMIT,
     preset: settings.blocklistPreset || '',
-    categories: {
-      nsfw: Boolean(settings.blocklistNsfw),
-      social: Boolean(settings.blocklistSocial),
-      gambling: Boolean(settings.blocklistGambling),
-    },
+    categories,
     presets: Object.keys(BLOCKLIST_PRESETS),
+    pending: desiredSig !== appliedSig,
+    desiredCount: urls.length,
+    appliedCount: sourceRows.length,
   };
 }
 
@@ -202,7 +245,7 @@ function ensureLogsFts(logs) {
 function settingsPatch(source, current = {}) {
   /** @type {Partial<FilterSettings>} */
   const patch = {};
-  const BOOL_KEYS = /** @type {const} */ (['rebindProtection', 'idnBlock', 'tldBlock', 'keywordBlock', 'regexBlock', 'logPassed', 'upstreamFailover', 'cnameUncloaking', 'tifProtection', 'blocklistNsfw', 'blocklistSocial', 'blocklistGambling']);
+  const BOOL_KEYS = /** @type {const} */ (['rebindProtection', 'idnBlock', 'tldBlock', 'keywordBlock', 'regexBlock', 'logPassed', 'upstreamFailover', 'cnameUncloaking', 'tifProtection', 'blocklistNsfw', 'blocklistSocial', 'blocklistGambling', 'blocklistDoh', 'blocklistDynDns', 'blocklistHoster']);
   for (const k of BOOL_KEYS) {
     if (typeof source[k] === 'boolean') patch[k] = source[k]; // k is a boolean key
   }
@@ -233,6 +276,25 @@ function settingsPatch(source, current = {}) {
       return { error: 'invalid blocklist preset' };
     }
     patch.blocklistPreset = /** @type {'' | 'light' | 'pro' | 'pro-plus' | 'ultimate'} */ (p);
+
+    if (p) {
+      const custom = Array.isArray(current.blocklistCustomUrls) ? current.blocklistCustomUrls : [];
+      const legacy = Array.isArray(current.blocklistUrls) ? current.blocklistUrls : [];
+      const merged = normalizeBlocklistUrls([...custom, ...legacy]);
+      if (merged.length || Array.isArray(current.blocklistUrls)) {
+        patch.blocklistCustomUrls = merged;
+        patch.blocklistUrls = null;
+      }
+    }
+  }
+
+
+  if ('blocklistCustomUrls' in source) {
+    const urls = source.blocklistCustomUrls;
+    if (urls !== null && !Array.isArray(urls)) {
+      return { error: 'blocklistCustomUrls must be an array of https:// URLs' };
+    }
+    patch.blocklistCustomUrls = normalizeBlocklistUrls(urls === null ? [] : urls);
   }
 
   if ('blockedResponse' in source) {
@@ -449,7 +511,7 @@ export async function handleApi(request, env, url, ctx) {
         upstream: resolveUpstream(current, env),
         fallback: fallbackOf(current, env),
         upstreamPresets: UPSTREAM_PRESETS,
-        blocklist: blocklistPayload(current, env, ctx),
+        blocklist: await blocklistPayload(current, env, ctx),
       });
     }
 
@@ -511,67 +573,111 @@ export async function handleApi(request, env, url, ctx) {
     return json(await probeUpstream(candidate));
   }
 
-  // ---- blocklist subscriptions: several remote lists, merged in memory ----
+  // ---- blocklist subscriptions: presets, category switches, custom URLs ----
   if (path === '/api/blocklists' || path === '/api/blocklists/refresh') {
     if (!settings) return json({ error: 'settings not available' }, { status: 501 });
-    // The subscription list lives in settings; read KV before deriving it so a
-    // cold isolate doesn't answer (or save) from DEFAULT_SETTINGS. A failed
-    // read aborts: deriving subscriptions from defaults would clobber them.
     if (!(await settings.refresh(true))) {
       return json({ error: 'settings could not be read from KV', code: 'kv_read' }, { status: 503 });
     }
 
     if (request.method === 'GET') {
       await warmBlocklists(env, ctx);
-      return json(blocklistPayload(settings.get(), env, ctx));
+      return json(await blocklistPayload(settings.get(), env, ctx));
     }
 
-    // POST /api/blocklists/refresh -> revalidate every list against its origin
+    // POST /api/blocklists/refresh -> manual build now. This is the only
+    // dashboard action that forces a DO/KV rebuild immediately.
     if (path === '/api/blocklists/refresh' && request.method === 'POST') {
       if (typeof ctx.blocklistRefresh !== 'function') {
         return json({ error: 'blocklist refresh not available' }, { status: 501 });
       }
-      // A dead host is reported per source in the payload, not as a failed
-      // request: the lists that did answer keep working.
-      await ctx.blocklistRefresh(true)
-        .catch((e) => console.error('[blocklists] reload failed:', e instanceof Error ? e.message : e));
-      return json(blocklistPayload(settings.get(), env, ctx));
+      try {
+        await ctx.blocklistRefresh(true);
+      } catch (e) {
+        return json({ error: e instanceof Error ? e.message : String(e) }, { status: 500 });
+      }
+      return json(await blocklistPayload(settings.get(), env, ctx));
     }
 
     if (request.method === 'POST') {
       let body;
       try { body = await request.json(); } catch { return json({ error: 'bad json' }, { status: 400 }); }
       const target = typeof body.url === 'string' ? body.url.trim() : '';
-      const current = effectiveBlocklistUrls(settings.get(), env);
+      const current = settings.get();
+      const custom = customSubscriptionUrls(current);
+      const legacy = Array.isArray(current.blocklistUrls) ? current.blocklistUrls : [];
+      const effective = effectiveBlocklistUrls(current, env);
+
       if (!isHttpsUrl(target)) return json({ error: 'a blocklist URL must be an https:// link' }, { status: 400 });
-      if (current.includes(target)) return json({ error: 'that blocklist is already subscribed' }, { status: 400 });
-      if (current.length >= MAX_BLOCKLIST_URLS) {
+      if (custom.includes(target) || legacy.includes(target)) {
+        return json({ error: 'that blocklist is already subscribed' }, { status: 400 });
+      }
+      if (effective.includes(target)) {
+        return json({ error: 'that URL is already included by the current preset or switch' }, { status: 400 });
+      }
+      if (custom.length + legacy.length >= MAX_BLOCKLIST_URLS) {
         return json({ error: `at most ${MAX_BLOCKLIST_URLS} blocklists can be subscribed` }, { status: 400 });
       }
 
       const held = ctx.blocklist ? ctx.blocklist.size : 0;
       if (held >= BLOCKLIST_ENTRY_LIMIT) {
         return json({
-          error: `already holding ${held.toLocaleString()} entries — that is the free plan budget. Remove a list first (or use the reset hatch in /healthz/reset).`,
+          error: `already holding ${held.toLocaleString()} entries — that is the plan budget. Remove a list first.`,
         }, { status: 400 });
       }
 
-      // Saving the list turns the deployment default into an ordinary entry,
-      // which is what makes it editable and deletable afterwards.
-      await settings.update({ blocklistUrls: [...current, target] });
-      await warmBlocklists(env, ctx);
-      return json(blocklistPayload(settings.get(), env, ctx));
+      /** @type {Partial<FilterSettings>} */
+      const patch = {};
+      if (current.blocklistPreset) {
+        // A preset is selected: the new URL joins the explicit custom set.
+        const baseCustom = Array.isArray(current.blocklistCustomUrls) ? current.blocklistCustomUrls : [];
+        patch.blocklistCustomUrls = normalizeBlocklistUrls([...baseCustom, target]);
+      } else {
+        // No preset: blocklistUrls is the manual management list. The first
+        // save persists the deployment default as an ordinary entry, exactly
+        // like saving settings from the UI.
+        const base = legacy.length > 0 ? legacy : effective;
+        patch.blocklistUrls = normalizeBlocklistUrls([...base, target]);
+      }
+
+      await settings.update(patch);
+      return json(await blocklistPayload(settings.get(), env, ctx));
     }
 
-    // DELETE /api/blocklists?url=... -> unsubscribe; the last one turns the
-    // remote blocklist off entirely (a deliberate state, not an error).
     if (request.method === 'DELETE') {
       const target = url.searchParams.get('url') || '';
-      const current = effectiveBlocklistUrls(settings.get(), env);
-      if (!current.includes(target)) return json({ error: 'not subscribed' }, { status: 404 });
-      await settings.update({ blocklistUrls: current.filter((u) => u !== target) });
-      await warmBlocklists(env, ctx);
-      return json(blocklistPayload(settings.get(), env, ctx));
+      const current = settings.get();
+
+      // Everything the user can remove: explicit custom URLs, and (with no
+      // preset) the whole effective list — the deployment default is an
+      // ordinary entry, so removing it saves an empty list = blocklist off.
+      /** @type {Set<string>} */
+      const allRemovable = new Set(customSubscriptionUrls(current));
+      if (!current.blocklistPreset) {
+        const inForce = Array.isArray(current.blocklistUrls)
+          ? current.blocklistUrls
+          : effectiveBlocklistUrls(current, env);
+        for (const u of inForce) allRemovable.add(u);
+      }
+
+      if (!allRemovable.has(target)) {
+        return json({ error: 'not subscribed' }, { status: 404 });
+      }
+
+      const baseCustom = Array.isArray(current.blocklistCustomUrls) ? current.blocklistCustomUrls : [];
+      /** @type {Partial<FilterSettings>} */
+      const patch = { blocklistCustomUrls: normalizeBlocklistUrls(baseCustom.filter((u) => u !== target)) };
+
+      // If no preset, remove from the primary management list (blocklistUrls).
+      if (!current.blocklistPreset) {
+        const inForce = Array.isArray(current.blocklistUrls)
+          ? current.blocklistUrls
+          : effectiveBlocklistUrls(current, env);
+        patch.blocklistUrls = normalizeBlocklistUrls(inForce.filter((u) => u !== target));
+      }
+
+      await settings.update(patch);
+      return json(await blocklistPayload(settings.get(), env, ctx));
     }
   }
 

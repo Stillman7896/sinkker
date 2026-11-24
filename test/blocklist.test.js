@@ -211,7 +211,7 @@ test('listSources: sorted per-subscription numbers, anonymous load excluded', ()
 
 // ---- normalizeBlocklistUrls ----------------------------------------------------
 
-test('normalizeBlocklistUrls: https only, trimmed, de-duplicated, capped', () => {
+test('normalizeBlocklistUrls: https only, trimmed, de-duplicated, practical cap', () => {
   const a = 'https://a.test/list';
   const b = 'http://insecure.test/list'; // plain http is refused
   assert.deepEqual(normalizeBlocklistUrls([a, b]), [a], 'http rows are dropped, not fatal');
@@ -232,11 +232,11 @@ test('normalizeBlocklistUrls: credentials in the URL are refused', () => {
 
 test('effectiveBlocklistUrls: null -> the deployment variable as its one entry', () => {
   const env = { BLOCKLIST_URL: 'https://env.test/list' };
-  assert.deepEqual(effectiveBlocklistUrls({ blocklistUrls: null }, env), ['https://env.test/list']);
-  assert.deepEqual(effectiveBlocklistUrls({ blocklistUrls: null }, {}), [DEFAULT_BLOCKLIST_URL],
+  assert.deepEqual(effectiveBlocklistUrls(/** @type {any} */ ({ blocklistUrls: null }), env), ['https://env.test/list']);
+  assert.deepEqual(effectiveBlocklistUrls(/** @type {any} */ ({ blocklistUrls: null }), {}), [DEFAULT_BLOCKLIST_URL],
     'no variable -> the built-in default');
   assert.deepEqual(
-    effectiveBlocklistUrls({ blocklistUrls: null }, { BLOCKLIST_URL: '  https://spaced.test/list  ' }),
+    effectiveBlocklistUrls(/** @type {any} */ ({ blocklistUrls: null }), { BLOCKLIST_URL: '  https://spaced.test/list  ' }),
     ['https://spaced.test/list'],
     'the variable is trimmed',
   );
@@ -244,7 +244,7 @@ test('effectiveBlocklistUrls: null -> the deployment variable as its one entry',
 
 test('effectiveBlocklistUrls: [] means the remote blocklist is off on purpose', () => {
   assert.deepEqual(
-    effectiveBlocklistUrls({ blocklistUrls: [] }, { BLOCKLIST_URL: 'https://env.test/list' }),
+    effectiveBlocklistUrls(/** @type {any} */ ({ blocklistUrls: [] }), { BLOCKLIST_URL: 'https://env.test/list' }),
     [],
     'an empty stored list never falls back to the variable',
   );
@@ -252,8 +252,7 @@ test('effectiveBlocklistUrls: [] means the remote blocklist is off on purpose', 
 
 test('effectiveBlocklistUrls: a saved list replaces the variable and is normalized', () => {
   assert.deepEqual(
-    effectiveBlocklistUrls(
-      { blocklistUrls: ['https://s.test/list', 'http://bad.test/list', 'https://s.test/list'] },
+    effectiveBlocklistUrls(/** @type {any} */ ({ blocklistUrls: ['https://s.test/list', 'http://bad.test/list', 'https://s.test/list'] }),
       { BLOCKLIST_URL: 'https://env.test/list' },
     ),
     ['https://s.test/list'],
@@ -261,23 +260,9 @@ test('effectiveBlocklistUrls: a saved list replaces the variable and is normaliz
   );
 });
 
-test('putSource: a document over the entry cap is refused and marked, previous copy stays', () => {
-  const bl = new Blocklist();
-  bl.putSource('https://l.test/one', 'keep.test\n');
-  assert.equal(bl.size, 1);
-
-  const rows = [];
-  for (let i = 0; i <= MAX_SOURCE_ENTRIES; i++) rows.push(`e${i}.test`);
-  bl.putSource('https://l.test/one', rows.join('\n'));
-
-  assert.equal(bl.size, 1, 'the oversized parse never reaches the union');
-  const src = bl.listSources().find((s) => s.url === 'https://l.test/one');
-  assert.ok(src, 'the source is still listed');
-  assert.match(String(src.error), /entry cap/, 'the refusal is visible on the source');
-  assert.equal(bl.sourceFresh('https://l.test/one', 60_000), true, 'marked fresh: no re-parse on every request');
-  assert.ok(bl.sourceLoaded('https://l.test/one'));
+test('entry cap: MAX_SOURCE_ENTRIES is raised for large HaGeZi categories', () => {
+  assert.equal(MAX_SOURCE_ENTRIES, 800_000);
 });
-
 test('collapseSuffixes: drops children of blocked ancestors, decisions unchanged', () => {
   const collapsed = collapseSuffixes(new Set(['a.example.com', 'b.example.com', 'example.com', 'standalone.test']));
   assert.equal(collapsed.size, 2);

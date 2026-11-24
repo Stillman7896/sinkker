@@ -41,6 +41,10 @@ export const DEFAULT_SETTINGS = Object.freeze({
   blocklistNsfw: false,
   blocklistSocial: false,
   blocklistGambling: false,
+  blocklistDoh: false,
+  blocklistDynDns: false,
+  blocklistHoster: false,
+  blocklistCustomUrls: [],
 });
 
 /** Clamp a candidate retention value; returns 0..3650 or NaN if not a number.

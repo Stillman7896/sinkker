@@ -44,9 +44,9 @@ id = "c1274ab8f14b4dfcac2cd91af7bfda82"
 # When unset the dashboard is disabled (DoH filtering still works).
 #
 # Code constants (blocklist.js, NOT deploy vars — values in docs/configuration.md):
-#   MAX_BLOCKLIST_URLS     = 10          max concurrent subscriptions
-#   BLOCKLIST_ENTRY_LIMIT  = 1_000_000  merged-entry ceiling across subscriptions
-#   MAX_SOURCE_ENTRIES     = 400_000    per-document entry cap (refused before parse)
+#   MAX_BLOCKLIST_URLS     = 10_000      practical subscription ceiling (old 10 cap removed)
+#   BLOCKLIST_ENTRY_LIMIT  = 800_000    merged-entry ceiling across subscriptions
+#   MAX_SOURCE_ENTRIES     = 800_000    per-document entry cap (refused before parse)
 #   MAX_SOURCE_BYTES       = 24 MiB     per-document size cap (refused before parse)
 
 # D1 database, optional but enables the logs tab

@@ -82,7 +82,7 @@ async function add(form) {
       },
     });
     draft.value[form.key] = '';
-  } catch { /* handled by toast */ }
+  } catch { /* toast carries reason */ }
 }
 
 async function remove(form, value) {
@@ -105,49 +105,58 @@ async function remove(form, value) {
 
 const blocklist = computed(() => state.blocklist);
 const subs = computed(() => blocklist.value?.subscriptions ?? []);
+const customSubs = computed(() => blocklist.value?.customSubscriptions ?? []);
 const blTotal = computed(() => blocklist.value?.total ?? 0);
 const blMax = computed(() => blocklist.value?.maxUrls ?? MAX_BLOCKLIST_URLS);
 const blLimit = computed(() => blocklist.value?.entryLimit ?? BLOCKLIST_ENTRY_LIMIT);
-const atMax = computed(() => subs.value.length >= blMax.value);
 const overLimit = computed(() => blTotal.value > blLimit.value);
+const pending = computed(() => Boolean(blocklist.value?.pending));
+const unlimited = computed(() => Number(blMax.value) >= 10_000);
 
 const currentPreset = computed(() => blocklist.value?.preset || '');
-const categories = computed(() => blocklist.value?.categories || { nsfw: false, social: false, gambling: false });
-const isCustomMode = computed(() => currentPreset.value === '' && Array.isArray(blocklist.value?.subscriptions));
-const customSubs = computed(() => {
-  if (!isCustomMode.value) return [];
-  return subs.value;
+const categories = computed(() => blocklist.value?.categories || {
+  nsfw: false,
+  social: false,
+  gambling: false,
+  doh: false,
+  dyndns: false,
+  hoster: false,
 });
+
+const PRESETS = [
+  { id: 'light', label: 'Light', tone: 'from-emerald-500' },
+  { id: 'pro', label: 'Pro', tone: 'from-lime-500' },
+  { id: 'pro-plus', label: 'Pro Plus', tone: 'from-amber-500' },
+  { id: 'ultimate', label: 'Ultimate', tone: 'from-red-500' },
+];
+
+const CATEGORY_FLAGS = {
+  nsfw: 'blocklistNsfw',
+  social: 'blocklistSocial',
+  gambling: 'blocklistGambling',
+  doh: 'blocklistDoh',
+  dyndns: 'blocklistDynDns',
+  hoster: 'blocklistHoster',
+};
 
 async function selectPreset(p) {
   await runOp('lists.blocklist.preset', {
     verb: t('Select main list'),
-    ok: () => t('Main list set to {p}').replace('{p}', p),
+    ok: () => t('Saved'),
     fn: async () => {
-      await api.saveSettings({ blocklistPreset: p, blocklistUrls: null });
-      await loadBlocklists();
-    },
-  }).catch(() => {});
-}
-
-async function switchToCustom() {
-  await runOp('lists.blocklist.custom', {
-    verb: t('Switch to custom'),
-    ok: () => t('Custom mode enabled'),
-    fn: async () => {
-      await api.saveSettings({ blocklistPreset: '', blocklistUrls: [] });
+      await api.saveSettings({ blocklistPreset: p });
       await loadBlocklists();
     },
   }).catch(() => {});
 }
 
 async function toggleCategory(cat, val) {
-  const key = `blocklist${cat.charAt(0).toUpperCase() + cat.slice(1)}`;
+  const flag = CATEGORY_FLAGS[cat];
   await runOp(`lists.blocklist.cat.${cat}`, {
-    verb: `${val ? t('Enable') : t('Disable')} ${cat.toUpperCase()}`,
-    ok: () => `${cat.toUpperCase()} ${val ? t('enabled') : t('disabled')}`,
+    verb: `${val ? t('Enable') : t('Disable')} ${cat}`,
+    ok: () => t('Saved'),
     fn: async () => {
-      await api.saveSettings({ [key]: val });
+      await api.saveSettings({ [flag]: val });
       await loadBlocklists();
     },
   }).catch(() => {});
@@ -157,18 +166,19 @@ const blProblem = computed(() => {
   const v = blDraft.value.trim();
   if (!v) return '';
   if (!isHttpsUrl(v)) return t('Needs an https:// URL — the worker fetches the list over https.');
-  if (subs.value.some((s) => s.url === v)) return t('That blocklist is already subscribed.');
+  if (customSubs.value.some((s) => s.url === v)) return t('That blocklist is already subscribed.');
+  if (subs.value.some((s) => s.url === v)) return t('that URL is already included by the current preset or switch');
   return '';
 });
-const blCanAdd = computed(() => isHttpsUrl(blDraft.value.trim()) && !blProblem.value && !atMax.value);
+const blCanAdd = computed(() => isHttpsUrl(blDraft.value.trim()) && !blProblem.value);
 
 async function addBlocklist() {
   const url = blDraft.value.trim();
   if (!blCanAdd.value) return;
   try {
     await runOp('lists.blocklist.add', {
-      verb: t('Add blocklist'),
-      ok: (r) => `${r.subscriptions.length} ${r.subscriptions.length === 1 ? t('subscription') : t('subscriptions')}`,
+      verb: t('Add custom blocklist'),
+      ok: () => t('Saved'),
       undo: async () => {
         await api.removeBlocklist(url);
         await loadBlocklists();
@@ -180,7 +190,7 @@ async function addBlocklist() {
       },
     });
     blDraft.value = '';
-  } catch { /* handled by toast */ }
+  } catch { /* toast carries reason */ }
 }
 
 async function removeBlocklist(url) {
@@ -201,8 +211,8 @@ async function removeBlocklist(url) {
 
 async function reloadBlocklists() {
   await runOp('lists.blocklist.reload', {
-    verb: t('Reload blocklists'),
-    ok: t('Blocklists reloaded'),
+    verb: t('Rebuild blocklists'),
+    ok: t('Blocklists rebuilt'),
     fn: async () => {
       await api.reloadBlocklists();
       await loadBlocklists();
@@ -212,7 +222,9 @@ async function reloadBlocklists() {
 
 async function resetWorker() {
   const pw = window.prompt(
-    t('Wipes settings, routes and custom rules on the worker.') + '\n' + t('Deployment variables and the query log stay.') + '\n\n' + t('Dashboard password:')
+    t('Wipes settings, routes and custom rules on the worker.') + '\n' +
+    t('Deployment variables and the query log stay.') + '\n\n' +
+    t('Dashboard password:')
   );
   if (pw === null) return;
   await runOp('lists.resetWorker', {
@@ -231,133 +243,73 @@ async function resetWorker() {
   <div class="space-y-6">
     <div>
       <h1 class="text-[21px] font-semibold tracking-tight">{{ t('Filter lists') }}</h1>
-      <p class="hint mt-1">{{ t('Remote blocklist subscriptions and three plain lists that decide on their own.') }}</p>
+      <p class="hint mt-1">{{ t('Block ads, trackers, malware and other stuff') }}</p>
     </div>
 
-    <!-- Blocklist subscriptions: presets, switches, custom -->
     <section class="panel overflow-hidden">
       <div class="px-5 py-4 border-b border-line flex flex-wrap items-baseline gap-x-3 gap-y-1">
         <h2 class="text-[15px] font-medium">{{ t('Blocklist subscriptions') }}</h2>
         <span class="st text-[12.5px] text-muted">
-          {{ subs.length }}/{{ blMax }} {{ t('listed') }}
+          {{ subs.length }} {{ t('listed') }}
+          <template v-if="!unlimited">/{{ blMax }}</template>
           <template v-if="blocklist?.totalExceptions">
             · {{ blocklist.totalExceptions.toLocaleString() }} exceptions
           </template>
         </span>
         <AppButton
-          v-if="subs.length"
           small
           busy-key="lists.blocklist.reload"
           class="ml-auto"
           @click="reloadBlocklists"
         >
-          {{ t('Update now') }}
+          {{ t('Build now') }}
         </AppButton>
       </div>
 
-      <div class="px-5 py-4 space-y-4">
-        <!-- Main List Selector -->
+      <div class="px-5 py-4 space-y-5">
+        <p v-if="pending" class="st text-[12.5px] text-beacon" role="status">
+          {{ t('Saved. Changes apply on schedule, or use Build now.') }}
+        </p>
+
         <fieldset class="border-0 p-0 m-0">
           <legend class="sr-only">{{ t('Main list') }}</legend>
-          <div class="flex flex-wrap gap-2">
-            <label
-              v-for="p in ['light', 'pro', 'pro-plus', 'ultimate']"
-              :key="p"
-              class="inline-flex items-center gap-2 px-3 h-9 rounded-md border cursor-pointer select-none transition-colors"
-              :class="[
-                currentPreset === p ? 'border-beacon bg-beacon/10 text-ink' : 'border-line text-muted hover:border-muted/60',
-                state.ops['lists.blocklist.preset'] && 'pointer-events-none opacity-70'
-              ]"
-            >
-              <input
-                type="radio"
-                name="mainList"
-                :value="p"
-                :checked="currentPreset === p"
-                :disabled="state.ops['lists.blocklist.preset']"
-                class="sr-only"
-                @change="selectPreset(p)"
-              />
-              <span class="capitalize st text-[13px] font-medium">{{ p.replace('-', ' ') }}</span>
-            </label>
-            
-            <label
-              class="inline-flex items-center gap-2 px-3 h-9 rounded-md border cursor-pointer select-none transition-colors"
-              :class="[
-                currentPreset === '' && isCustomMode ? 'border-beacon bg-beacon/10 text-ink' : 'border-line text-muted hover:border-muted/60'
-              ]"
-            >
-              <input
-                type="radio"
-                name="mainList"
-                value=""
-                :checked="currentPreset === '' && isCustomMode"
-                :disabled="state.ops['lists.blocklist.preset'] || state.ops['lists.blocklist.custom']"
-                class="sr-only"
-                @change="switchToCustom()"
-              />
-              <span class="st text-[13px] font-medium">{{ t('Custom') }}</span>
-            </label>
-          </div>
-        </fieldset>
-
-        <!-- Custom URL Input (visible only when Custom is selected) -->
-        <div v-show="currentPreset === '' && isCustomMode" class="pt-2 border-t border-line/70">
-          <form class="flex flex-wrap items-center gap-2.5" @submit.prevent="addBlocklist">
-            <input
-              v-model="blDraft"
-              @input="blDraft = $event.target.value"
-              type="url"
-              class="field flex-1 min-w-[220px] st"
-              placeholder="https://raw.githubusercontent.com/…/domains"
-              :aria-label="t('Blocklist URL to subscribe')"
-              autocapitalize="none"
-              spellcheck="false"
-              :aria-invalid="Boolean(blProblem)"
-            />
-            <AppButton
-              variant="solid"
-              type="submit"
-              busy-key="lists.blocklist.add"
-              :disabled="!blCanAdd"
-            >
-              {{ t('Add') }}
-            </AppButton>
-          </form>
-          <p class="hint mt-2.5" :class="blProblem && 'text-block'" aria-live="polite">
-            {{ blProblem || t('Each subscription is fetched over https and merged in memory; the union answers every query.') }}
-          </p>
-          
-          <!-- Existing Custom Subs -->
-          <div v-if="customSubs.length" class="mt-4 divide-y divide-line/70">
+          <div class="relative pt-4">
             <div
-              v-for="s in customSubs"
-              :key="s.url"
-              class="py-3 flex flex-wrap items-baseline gap-x-3 gap-y-1"
-            >
-              <div class="min-w-0 flex-1">
-                <span class="st text-[13px] break-all" :title="s.url">{{ s.url }}</span>
-              </div>
-              <div class="flex items-baseline gap-3 text-[12.5px] text-muted st">
-                <span>{{ s.entries.toLocaleString() }} {{ t('entries') }}</span>
-                <span v-if="s.exceptions">· {{ s.exceptions.toLocaleString() }} {{ t('except.') }}</span>
-                <span v-if="s.error" class="text-block" :title="s.error">· {{ s.error }}</span>
-              </div>
-              <ConfirmButton
-                small
-                :label="t('Remove')"
-                :armed-label="t('Confirm?')"
-                :busy-key="`lists.blocklist.del:${s.url}`"
-                @confirm="removeBlocklist(s.url)"
-              />
+              class="absolute left-0 right-0 top-1 h-1.5 rounded-full bg-[linear-gradient(90deg,#22c55e_0%,#84cc16_28%,#eab308_56%,#f97316_78%,#ef4444_100%)]"
+              aria-hidden="true"
+            />
+            <div class="grid grid-cols-2 gap-2 sm:grid-cols-4">
+              <label
+                v-for="p in PRESETS"
+                :key="p.id"
+                class="relative inline-flex min-h-10 cursor-pointer select-none flex-col items-center justify-center rounded-md border px-2 py-2 text-center transition-colors"
+                :class="[
+                  currentPreset === p.id
+                    ? 'border-beacon bg-beacon/10 text-ink'
+                    : 'border-line text-muted hover:border-muted/60',
+                  state.ops['lists.blocklist.preset'] && 'pointer-events-none opacity-70'
+                ]"
+              >
+                <input
+                  type="radio"
+                  name="mainList"
+                  :value="p.id"
+                  :checked="currentPreset === p.id"
+                  :disabled="state.ops['lists.blocklist.preset']"
+                  class="sr-only"
+                  @change="selectPreset(p.id)"
+                />
+                <span class="st text-[13px] font-medium">{{ p.label }}</span>
+              </label>
             </div>
           </div>
-        </div>
+          <p class="hint mt-2 text-right">{{ t('more aggressive leads to more problems') }}</p>
+        </fieldset>
 
-        <!-- Additional Switches -->
-        <fieldset class="border-0 p-0 m-0 pt-2 border-t border-line/70">
-          <legend class="sr-only">{{ t('Additional filters') }}</legend>
-          <div class="space-y-3">
+        <fieldset class="border-0 p-0 m-0 border-t border-line/70 pt-4">
+          <legend class="sr-only">{{ t('Additional lists') }}</legend>
+          <h3 class="text-[14px] font-medium">{{ t('Additional lists') }}</h3>
+          <div class="mt-3 space-y-3">
             <ToggleSwitch
               :model-value="categories.nsfw"
               :label="t('NSFW')"
@@ -379,12 +331,29 @@ async function resetWorker() {
               :busy-key="'lists.blocklist.cat.gambling'"
               @update:model-value="toggleCategory('gambling', $event)"
             />
+            <ToggleSwitch
+              :model-value="categories.doh"
+              :label="t('Encrypted DNS bypass')"
+              :effect="t('Blocks DNS-over-HTTPS and DNS-over-TLS endpoints that can bypass the resolver.')"
+              :busy-key="'lists.blocklist.cat.doh'"
+              @update:model-value="toggleCategory('doh', $event)"
+            />
+            <ToggleSwitch
+              :model-value="categories.dyndns"
+              :label="t('Dynamic DNS')"
+              :effect="t('Blocks common dynamic DNS hostnames and providers.')"
+              :busy-key="'lists.blocklist.cat.dyndns'"
+              @update:model-value="toggleCategory('dyndns', $event)"
+            />
+            <ToggleSwitch
+              :model-value="categories.hoster"
+              :label="t('Free website hosting')"
+              :effect="t('Blocks free hosting platforms often used for scams or redirects.')"
+              :busy-key="'lists.blocklist.cat.hoster'"
+              @update:model-value="toggleCategory('hoster', $event)"
+            />
           </div>
         </fieldset>
-        
-        <p v-if="!subs.length && !categories.nsfw && !categories.social && !categories.gambling" class="hint">
-          {{ t('No remote blocklist — every query goes to the upstream unless a rule or filter stops it.') }}
-        </p>
       </div>
 
       <div class="px-5 py-3 border-t border-line flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
@@ -404,6 +373,71 @@ async function resetWorker() {
             {{ t('Reset worker') }}
           </AppButton>
         </div>
+      </div>
+    </section>
+
+    <section class="panel overflow-hidden">
+      <div class="px-5 py-4 border-b border-line">
+        <h2 class="text-[15px] font-medium">{{ t('Custom blocklists') }}</h2>
+        <p class="hint mt-1">{{ t('Each subscription is fetched over https and merged in memory; the union answers every query.') }}</p>
+      </div>
+
+      <div class="px-5 py-4">
+        <p v-if="pending" class="mb-3 st text-[12.5px] text-beacon" role="status">
+          {{ t('Saved. Changes apply on schedule, or use Build now.') }}
+        </p>
+
+        <form class="flex flex-wrap items-center gap-2.5" @submit.prevent="addBlocklist">
+          <input
+            v-model="blDraft"
+            @input="blDraft = $event.target.value"
+            type="url"
+            class="field flex-1 min-w-[220px] st"
+            placeholder="https://example.com/my-list.txt"
+            :aria-label="t('Blocklist URL to subscribe')"
+            autocapitalize="none"
+            spellcheck="false"
+            :aria-invalid="Boolean(blProblem)"
+          />
+          <AppButton
+            variant="solid"
+            type="submit"
+            busy-key="lists.blocklist.add"
+            :disabled="!blCanAdd"
+          >
+            {{ t('Add') }}
+          </AppButton>
+        </form>
+
+        <p class="hint mt-2.5" :class="blProblem && 'text-block'" aria-live="polite">
+          {{ blProblem || t('Needs an https:// URL — the worker fetches the list over https.') }}
+        </p>
+
+        <div v-if="customSubs.length" class="mt-4 divide-y divide-line/70">
+          <div
+            v-for="s in customSubs"
+            :key="s.url"
+            class="py-3 flex flex-wrap items-baseline gap-x-3 gap-y-1"
+          >
+            <div class="min-w-0 flex-1">
+              <span class="st text-[13px] break-all" :title="s.url">{{ s.url }}</span>
+            </div>
+            <div class="flex items-baseline gap-3 text-[12.5px] text-muted st">
+              <span>{{ s.entries.toLocaleString() }} {{ t('entries') }}</span>
+              <span v-if="s.exceptions">· {{ s.exceptions.toLocaleString() }} {{ t('except.') }}</span>
+              <span v-if="s.error" class="text-block" :title="s.error">· {{ s.error }}</span>
+            </div>
+            <ConfirmButton
+              small
+              :label="t('Remove')"
+              :armed-label="t('Confirm?')"
+              :busy-key="`lists.blocklist.del:${s.url}`"
+              @confirm="removeBlocklist(s.url)"
+            />
+          </div>
+        </div>
+
+        <p v-else class="hint mt-3">{{ t('No custom blocklists.') }}</p>
       </div>
     </section>
 

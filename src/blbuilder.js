@@ -1,8 +1,7 @@
 // src/blbuilder.js - Durable Object build farm for blocklist subscriptions.
 //
-// This runs the expensive fetch/parse/chunk work off the DNS hot path.
-// Do not use array.push(...hugeArray): spreading 100k+ entries as function
-// arguments overflows the JavaScript call stack. Iterate instead.
+// This runs fetch/parse/chunk work off the DNS hot path. Never use
+// array.push(...hugeArray): spreading 100k+ entries overflows the call stack.
 
 import { pipeRebuild } from './blobpipe.js';
 import {
@@ -59,7 +58,7 @@ export class BlocklistBuilder {
 
       const urls = decodeURIComponent(urlsParam)
         .split(',')
-        .map((s) => s.trim())
+        .map((u) => u.trim())
         .filter(Boolean);
 
       if (!urls.length) {
