@@ -2,12 +2,16 @@
 //
 // Storage: single JSON blob at key "settings:main" in the same KV namespace
 // as the rules. Hot-path reads are zero-I/O: an isolate loads once, caches,
-// and only re-reads KV after CACHE_TTL. Dashboard writes update this
-// isolate immediately and others pick up the change within CACHE_TTL.
+// and only re-reads KV after CACHE_TTL — and even then only when the shared
+// `data:version` key moved, so one tiny read per window covers every store.
+// Dashboard writes update this isolate immediately, bump `data:version`, and
+// the others pick up the change within CACHE_TTL.
 //
 // Failure handling: a *successful* read of an absent key falls back to
 // DEFAULT_SETTINGS (fresh install); a *failed* read keeps the current cache so
 // a transient error can't silently reset the user's toggles.
+
+import { DATA_VERSION_KEY, readSharedVersion, noteSharedVersion } from './lists.js';
 
 export const SETTINGS_KEY = 'settings:main';
 export const CACHE_TTL_MS = 30_000;
@@ -65,6 +69,9 @@ export class SettingsStore {
     this.cachedAt = 0;
     /** @type {Promise<boolean>|null} */
     this.loading = null;
+    /** `data:version` the cached blob belongs to; null = unknown (always re-read) */
+    /** @type {string|null} */
+    this.version = null;
     // True only while the cache is backed by a *successful* read. `update()`
     // gates on it: merging into a cache that was never read (a cold isolate
     // holds DEFAULT_SETTINGS) would persist those defaults over real settings.
@@ -82,6 +89,7 @@ export class SettingsStore {
     this.loaded = false;
     this.cachedAt = 0;
     this.lastOk = false;
+    this.version = null;
     // A load still in flight belongs to the PREVIOUS binding: let it settle on
     // its own (drop the promise reference), refresh() below will start fresh.
     this.loading = null;
@@ -104,6 +112,16 @@ export class SettingsStore {
       const kv = this.kv; // snapshot: a bind() mid-load must not receive these results
       this.loading = (async () => {
         try {
+          // The shared data:version key decides whether the blob needs a read
+          // at all: one tiny read per window covers every store on the binding,
+          // where an independent settings read doubled that bill on every
+          // isolate. A FAILED version read falls through to the blob read —
+          // settings must stay loadable even when the shared key is unreadable.
+          const version = await readSharedVersion(kv, force);
+          if (version !== null && !force && this.version !== null && version === this.version) {
+            this.lastOk = true; // cache already belongs to this version
+            return true;
+          }
           const raw = await kv.get(SETTINGS_KEY, 'text');
           if (this.kv !== kv) return false; // binding changed: a newer refresh owns the cache
           if (raw) {
@@ -114,6 +132,7 @@ export class SettingsStore {
             // Read succeeded and the key is absent -> genuinely fresh install.
             this.cache = { ...DEFAULT_SETTINGS };
           }
+          this.version = version;
           this.loaded = true;
           this.lastOk = true;
           return true;
@@ -157,6 +176,12 @@ export class SettingsStore {
     if (!trusted) throw new Error('settings could not be read');
     const next = { ...this.get(), ...patch };
     await this.kv.put(SETTINGS_KEY, JSON.stringify(next));
+    // Bump the shared version like every other store does: without it the
+    // version gate in refresh() would never learn that another isolate saved.
+    const v = String(Date.now());
+    await this.kv.put(DATA_VERSION_KEY, v);
+    this.version = v;
+    noteSharedVersion(this.kv, v);
     this.cache = next;
     this.cachedAt = Date.now();
     this.loaded = true;

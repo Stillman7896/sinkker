@@ -21,12 +21,18 @@ export const DEFAULT_BLOCKLIST_URL =
 export const MAX_BLOCKLIST_URLS = 10; // practical ceiling; replaces the old 10-list limit
 
 /**
- * Above this many entries in memory the Cloudflare Workers free plan can run
- * the isolate out of its 128 MB memory and the deployment starts dying with
- * OOM / "script exceeded memory limit" — the dashboard warns at this line and
- * refuses new subscriptions while it is breached.
+ * The merged union must stay servable from one Worker isolate: BlobBlocklist
+ * keeps the whole published blob resident to answer queries, and the
+ * Durable Object that builds it holds every entry string at once.
+ *
+ * Measured (Node heap, same V8 as workerd) on the heaviest practical
+ * subscription — hagezi ultimate + gambling, 973 333 merged entries — the
+ * build peaks near 85 MB, so 1M is where the worst case still fits the 128 MB
+ * isolate with room for the DO runtime. The builder checks this ceiling
+ * between sources and stops early, so an oversized subscription set is
+ * refused with a message instead of dying on the memory limit.
  */
-export const BLOCKLIST_ENTRY_LIMIT = 800_000;
+export const BLOCKLIST_ENTRY_LIMIT = 1_000_000;
 
 /**
  * One list larger than this many entries is usually a mistake (hosts-style vs
@@ -104,10 +110,19 @@ export function effectiveBlocklistUrls(settings, env) {
 export function parseBlocklist(text) {
   const set = new Set();
   const exceptions = new Set();
-  const lines = text.split('\n');
 
-  for (let i = 0; i < lines.length; i++) {
-    let line = lines[i].trim();
+  // Scan lines in place instead of text.split('\n'): splitting a 700k-row
+  // document keeps the line array and every substring alive for the whole
+  // parse (~50 MB of the 128 MB build isolate) where a scan only ever holds
+  // the current line. Identical semantics — trim() eats the \r of CRLF and
+  // the empty trailing line either way.
+  const end = text.length;
+  let pos = 0;
+  while (pos <= end) {
+    const nl = text.indexOf('\n', pos);
+    const stop = nl === -1 ? end : nl;
+    let line = text.slice(pos, stop).trim();
+    pos = stop + 1;
     if (!line || line[0] === '#' || line[0] === '!' || line[0] === '[') continue;
     let isException = false;
     if (line.startsWith('@@')) {
@@ -173,21 +188,26 @@ export function parseBlocklist(text) {
  * false blocks on popular clean domains). The matched entry reported by
  * match()/the dashboard becomes the deepest surviving ancestor — the block
  * decision itself never changes.
+ *
+ * Collapses IN PLACE and returns the same set: a second Set would cost a
+ * ~20 MB hash table while the parse set is still alive, which is peak heap a
+ * 128 MB build isolate does not have. Deleting while iterating a Set is safe,
+ * and the answer is order-independent — an entry survives exactly when none
+ * of its ancestors is in the set.
  * @param {Set<string>} set
- * @returns {Set<string>}
+ * @returns {Set<string>} the same set, with redundant children removed
  */
 export function collapseSuffixes(set) {
-  const out = new Set();
   for (const d of set) {
     let p = d;
     for (;;) {
       const dot = p.indexOf('.');
-      if (dot === -1) { out.add(d); break; }
+      if (dot === -1) break;
       p = p.slice(dot + 1);
-      if (set.has(p)) { out.add(p); break; }
+      if (set.has(p)) { set.delete(d); break; }
     }
   }
-  return out;
+  return set;
 }
 
 /**

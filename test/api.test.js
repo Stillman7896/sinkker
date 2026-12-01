@@ -7,7 +7,7 @@ import { RuleStore } from '../src/rules.js';
 import { RouteStore } from '../src/routing.js';
 import { TextSetStore, normalizeKeyword, normalizeRegex } from '../src/lists.js';
 import { SettingsStore } from '../src/settings.js';
-import { Blocklist, DEFAULT_BLOCKLIST_URL, MAX_BLOCKLIST_URLS } from '../src/blocklist.js';
+import { Blocklist, BLOCKLIST_ENTRY_LIMIT, DEFAULT_BLOCKLIST_URL, MAX_BLOCKLIST_URLS } from '../src/blocklist.js';
 import { buildQuery, buildResponse, FakeKV, v4rdata } from './helpers.js';
 
 /**
@@ -1051,7 +1051,7 @@ test('blocklists: the deploy default is one ordinary, deletable entry', async ()
   assert.equal(j.total, 2, 'total is what the memory warning reads');
   assert.equal(j.totalExceptions, 1);
   assert.equal(j.maxUrls, MAX_BLOCKLIST_URLS);
-  assert.equal(j.entryLimit, 800_000);
+  assert.equal(j.entryLimit, BLOCKLIST_ENTRY_LIMIT);
 
   // The same payload rides along with the settings the dashboard boots from.
   const boot = await (await call(ctx, env, '/api/settings', { cookie })).json();

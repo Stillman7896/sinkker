@@ -111,25 +111,49 @@ limits that actually matter are
 
 ## Caching and read amplification
 
-- **Settings**: 30 s per-isolate TTL, zero KV reads on the hot path after the
-  first load.
+- **Settings**: 30 s per-isolate TTL, gated on the shared `data:version` key
+  (the blob is re-read only when something saved), zero KV reads on the hot
+  path after the first load.
 - **Lists**: stale-while-revalidate, one blob per list, refreshed when
   `data:version` moves.
 - **Answers**: edge cache + isolate LRU, keyed by name, type, EDNS state and the
   current upstream configuration; positive answers honour record TTLs, negative
   answers are held for 60 s.
-- **TIF filter**: meta cached for 60 s, filter loaded lazily once per isolate;
-  verification reads at most one sorted chunk per flagged name (LRU of 3).
+- **TIF filter**: meta cached for 10 min, and the ~3.5 MB XOR blob is re-read
+  only when the Durable Object publishes a new `filterKey` (an unchanged poll
+  costs one tiny meta read); verification reads at most one sorted chunk per
+  flagged name (LRU of 3).
 - **Config epoch**: changing the upstream provider/fallback, or the blocklist URL
   set, rotates the key so an answer produced under the old configuration is never
   replayed.
+
+### Where the KV operations go
+
+The free plan allows 100,000 reads/day and 1,000 writes/day. Two lines decide
+the bill, and both were tuned against a deployment that sat at ~31k reads and
+~500 writes/day (half the free-plan quota):
+
+- **Reads** are all fronted by TTLs. Every blob store — settings, rules, routes,
+  keywords, regex, TLDs — watches one shared `data:version` read per 30 s per
+  isolate and touches its own blob only when that moved; the blocklist loads
+  `bl:meta` plus one read per chunk once per isolate; `tif:meta` is polled every
+  10 min and the ~3.5 MB XOR blob behind it is re-read only when the Durable
+  Object publishes a new `filterKey`. Nothing on the DNS query path reads KV per
+  query — a warm isolate answers entirely from memory and the edge cache, so a
+  30 s window costs a single KV read.
+- **Writes** are one per chunk key per rebuild, so key count *is* the write
+  bill: chunks are 4 MB (2 MB for TIF, which the query path reads one at a
+  time), making a 16 MB merged list 5 keys instead of the 41 that 400 KB chunks
+  produced. Every rebuild is also preceded by a conditional fetch — an
+  unchanged document answers `304` and the build then writes **nothing**
+  (blocklist Durable Object, cloaked-tracker list, TIF alike).
 
 ## The free-plan CPU budget
 
 The 10 ms CPU budget is spent parsing blocklist documents, not answering
 queries. That is why:
 
-- a single document over `MAX_SOURCE_ENTRIES` (400,000) or `MAX_SOURCE_BYTES`
+- a single document over `MAX_SOURCE_ENTRIES` (800,000) or `MAX_SOURCE_BYTES`
   (24 MB) is refused **before** its parse, and the previous copy keeps answering;
 - a new subscription is refused while the merged entry total is already at
   `BLOCKLIST_ENTRY_LIMIT` (1,000,000);

@@ -1,6 +1,33 @@
 // src/blobpipe.js - zero-leak chunked writer for BlobBlocklist.
 // Caller passes entries already suffix-collapsed. Keys: <prefix>:c:<v>:<i>
-const CHUNK_TARGET = 400000; // max bytes per chunk value
+//
+// WHY THE CHUNKS ARE BIG
+// ----------------------
+// Every rebuild writes one key per chunk and deletes the previous version's
+// keys, so the key count IS the write bill: Workers KV only allows 1 000
+// writes/day on the free plan. A value may be up to 25 MB, so a few multi-MB
+// chunks replace dozens of 400 KB ones — the whole list still costs one read
+// per key on a cold isolate and the matcher binary-searches each chunk
+// independently, so chunk size never changes the answer, only the bill.
+// Chunks are packed and put one at a time (never materialised as an array of
+// strings), which keeps the peak heap inside the 128 MB Durable Object that
+// builds them.
+
+/**
+ * Bytes aimed for one blocklist chunk. KV caps a value at 25 MB, but bigger
+ * is not free: the builder materialises one chunk at a time inside a 128 MB
+ * Durable Object, so 4 MB keeps that transient copy small while still cutting
+ * a 16 MB list from 14 keys to 4 (each rebuild writes every chunk and deletes
+ * the previous version — key count IS the write bill).
+ */
+export const CHUNK_TARGET = 4 * 1024 * 1024;
+
+/**
+ * TIF chunks are read back ONE at a time to verify a filter hit, so they stay
+ * small: a false positive must not pull an 8 MB blob into a 128 MB isolate
+ * that is also holding the blocklist and the XOR filter.
+ */
+export const TIF_CHUNK_TARGET = 2 * 1024 * 1024;
 
 /** @typedef {{url: string, entries: number, loadedAt: number, error: string|null, etag: string|null, exItems: string[], exceptions?: number}} BlobSource */
 
@@ -9,33 +36,49 @@ function chunkKey(prefix, v, i) {
   return prefix + ':c:' + v + ':' + i;
 }
 
-/** @param {string[]|Set<string>} entries @param {number} target */
-function packChunks(entries, target) {
-  const uniq = entries instanceof Set ? Array.from(entries) : Array.from(new Set(entries));
+/**
+ * Sort and deduplicate `entries`, then yield them as newline-joined chunks of
+ * at most `target` bytes — one chunk in memory at a time.
+ *
+ * An Array input is sorted AND compacted IN PLACE (no copy, no intermediate
+ * Set: the DO builds a plain array precisely so a 1M-entry union never needs
+ * a second hash table). Duplicate lines collapse because the input is sorted,
+ * so `total` (the generator's return value) is the deduplicated count.
+ *
+ * @param {string[]|Set<string>} entries
+ * @param {number} target Bytes per chunk.
+ * @returns {Generator<{text: string, min: string, max: string}, number, void>}
+ */
+export function* packChunks(entries, target) {
+  const uniq = Array.isArray(entries) ? entries : Array.from(entries);
   uniq.sort();
-  const chunks = [];
-  const spans = [];
-  let cur = [], size = 0;
+  /** @type {string[]} */ let lines = [];
+  let size = 0;
+  let total = 0;
+  let prev = '';
+  let write = 0;
+
   for (let i = 0; i < uniq.length; i++) {
-    const l = uniq[i];
-    const b = l.length + 1;
-    if (cur.length && size + b > target) {
-      chunks.push(cur.join('\n'));
-      spans.push({ min: cur[0], max: cur[cur.length - 1] });
-      cur = [];
+    const line = uniq[i];
+    if (i > 0 && line === prev) continue; // sorted -> consecutive duplicates only
+    prev = line;
+    const bytes = line.length + 1;
+    if (lines.length && size + bytes > target) {
+      yield { text: lines.join('\n'), min: lines[0], max: lines[lines.length - 1] };
+      lines = [];
       size = 0;
     }
-    cur.push(l);
-    size += b;
+    uniq[write++] = line; // compact as we go: duplicates leave the array
+    lines.push(line);
+    size += bytes;
+    total++;
   }
-  if (cur.length) {
-    chunks.push(cur.join('\n'));
-    spans.push({ min: cur[0], max: cur[cur.length - 1] });
-  }
-  return { chunks, spans, total: uniq.length };
+  uniq.length = write;
+  if (lines.length) yield { text: lines.join('\n'), min: lines[0], max: lines[lines.length - 1] };
+  return total;
 }
 
-/** @param {KVLike} kv @param {string} prefix @param {{entries: string[]|Set<string>, exceptions?: string[], sources?: Array<string|BlobSource>}} opts */
+/** @param {KVLike} kv @param {string} prefix @param {{entries: string[]|Set<string>, exceptions?: string[], sources?: Array<string|BlobSource>, chunkTarget?: number}} opts */
 async function pipeRebuild(kv, prefix, opts) {
   const rows = (opts.sources || []).map((s) => typeof s === 'string'
     ? { url: s, entries: 0, loadedAt: Date.now(), error: null, etag: null, exItems: [], exceptions: 0 }
@@ -47,11 +90,22 @@ async function pipeRebuild(kv, prefix, opts) {
   }
   const meta = await kv.get(prefix + ':meta', 'json');
   const v = (meta && typeof meta.v === 'number' ? meta.v : 0) + 1;
-  const packed = packChunks(opts.entries, CHUNK_TARGET);
-  for (let i = 0; i < packed.chunks.length; i++) {
-    await kv.put(chunkKey(prefix, v, i), packed.chunks[i]);
+
+  // Pack -> put -> release: the chunk string dies with the next iteration
+  // instead of piling up as an array of blobs on top of the sorted entries.
+  const packed = packChunks(opts.entries, opts.chunkTarget || CHUNK_TARGET);
+  /** @type {Array<{min: string, max: string}>} */ const spans = [];
+  let chunkCount = 0;
+  let step = packed.next();
+  while (!step.done) {
+    await kv.put(chunkKey(prefix, v, chunkCount), step.value.text);
+    spans.push({ min: step.value.min, max: step.value.max });
+    chunkCount++;
+    step = packed.next();
   }
-  const nm = { v, chunkCount: packed.chunks.length, total: packed.total, spans: packed.spans, sources: rows, loadedAt: Date.now() };
+  const total = step.value;
+
+  const nm = { v, chunkCount, total, spans, sources: rows, loadedAt: Date.now() };
   await kv.put(prefix + ':meta', JSON.stringify(nm));
   let cleaned = 0;
   let cleanupIncomplete = true;
@@ -72,4 +126,4 @@ async function pipeRebuild(kv, prefix, opts) {
   return Object.assign({}, nm, { ok: true, cleaned, cleanupIncomplete });
 }
 
-export { packChunks, pipeRebuild, chunkKey, CHUNK_TARGET };
+export { pipeRebuild, chunkKey };

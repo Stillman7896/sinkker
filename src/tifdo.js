@@ -5,7 +5,7 @@
 // meta with per-chunk [min,max] ranges for targeted verification. The hot
 // worker never parses TIF source text.
 
-import { pipeRebuild } from './blobpipe.js';
+import { pipeRebuild, TIF_CHUNK_TARGET } from './blobpipe.js';
 import { buildXor16, Xor16 } from './xorfilter.js';
 
 export const TIF_LIST_URL = 'https://raw.githubusercontent.com/cbuijs/hagezi/refs/heads/main/lists/tif/domains';
@@ -15,8 +15,17 @@ export const MAX_TIF_ENTRIES = 2000000;
  * @param {string} text @returns {Set<string>} */
 export function parseTifText(text) {
   const set = new Set();
-  for (const raw of text.split('\n')) {
-    let line = raw.trim().toLowerCase();
+  // Scan in place instead of text.split('\n'): an 18 MB / 1M-row document
+  // would keep the line array and every substring alive for the whole parse,
+  // which is heap the same 128 MB isolate needs for the set and the XOR
+  // filter's typed arrays. trim() eats the \r of CRLF exactly like before.
+  const end = text.length;
+  let pos = 0;
+  while (pos <= end) {
+    const nl = text.indexOf('\n', pos);
+    const stop = nl === -1 ? end : nl;
+    let line = text.slice(pos, stop).trim().toLowerCase();
+    pos = stop + 1;
     if (!line || line.startsWith('#') || line.startsWith('//')) continue;
     const sp = line.indexOf(' ');
     if (sp > 0) line = line.slice(sp + 1).trim(); // hosts-file format
@@ -29,9 +38,21 @@ export function parseTifText(text) {
 }
 
 /** Full build: parse, publish chunks, build + publish filter, swap meta.
- * @param {KVLike} kv @param {string} url @returns {Promise<{v: number, total: number, filterBytes: number}>} */
+ * `unchanged` means upstream answered 304: nothing was written to KV because
+ * the published version is already current.
+ * @param {KVLike} kv @param {string} url @returns {Promise<{v: number, total: number, filterBytes: number, unchanged?: boolean}>} */
 export async function buildTif(kv, url) {
-  const res = await fetch(url, { cf: { cacheTtl: 21600 } });
+  const prev = await kv.get('tif:meta', 'json').catch(() => null);
+  const res = await fetch(url, {
+    headers: prev && typeof prev.etag === 'string' && prev.etag ? { 'If-None-Match': prev.etag } : undefined,
+    cf: { cacheTtl: 21600 },
+  });
+  // Rebuilds write one key per chunk plus the filter and meta. Upstream is
+  // unchanged almost every time (the cron runs daily), so a 304 keeps the
+  // whole write bill at zero.
+  if (res.status === 304 && prev && prev.filterKey) {
+    return { v: prev.v, total: prev.total, filterBytes: prev.filterBytes || 0, unchanged: true };
+  }
   if (!res.ok) throw new Error('tif HTTP ' + res.status + ' for ' + url);
   const set = parseTifText(await res.text());
   if (!set.size) throw new Error('tif: no entries parsed');
@@ -41,6 +62,9 @@ export async function buildTif(kv, url) {
     entries,
     exceptions: [],
     sources: [{ url, entries: entries.length, loadedAt: Date.now(), error: null, etag, exItems: [] }],
+    // Small chunks on purpose: the hot path reads exactly one chunk to verify
+    // a filter hit, and a false positive must not pull a 20 MB value.
+    chunkTarget: TIF_CHUNK_TARGET,
   });
   const filterBuf = buildXor16(entries);
   const filterKey = 'tif:filter:' + packed.v;

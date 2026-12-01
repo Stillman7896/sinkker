@@ -261,7 +261,7 @@ deletable like any other — and saving the list persists the default alongside
 it. The dashboard's **Filter lists** tab manages all of this: add/remove URLs,
 one **Reload** button that revalidates every subscription against its origin
 (conditional fetch, an unchanged document costs a single 304), and a warning
-label when the merged `total` passes `BLOCKLIST_ENTRY_LIMIT` (800,000)
+label when the merged `total` passes `BLOCKLIST_ENTRY_LIMIT` (1,000,000)
 entries — beyond that the free plan's isolate memory can be exhausted. The same
 budget is enforced on the worker, not just signalled: a single document over
 `MAX_SOURCE_ENTRIES` (800,000) or `MAX_SOURCE_BYTES` (24 MB) is refused before

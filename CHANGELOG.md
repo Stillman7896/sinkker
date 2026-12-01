@@ -5,6 +5,35 @@ versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+### Changed
+
+- **Rebuilds cost zero KV writes when the source is unchanged.** The blocklist
+  Durable Object, the cloaked-tracker list and the TIF build now fetch
+  conditionally (`If-None-Match` from their published meta) and answer `304`
+  without touching KV at all, and a fully revalidated blocklist build returns
+  the stored meta instead of rewriting every chunk. On the free plan key count
+  *is* the write bill, so chunks grew from 400 KB to 4 MB (2 MB for TIF, which
+  the query path reads one at a time): a 16 MB merged list is 5 keys instead of
+  41, and each rebuild writes 5 keys and reaps 5 instead of 41+41.
+- **Polling reads halved.** Settings now watch the shared `data:version` key
+  like every other blob store (a save bumps it), the TIF meta poll went from
+  60 s to 10 min, and the ~3.5 MB XOR filter is only re-read when the Durable
+  Object publishes a new version. A 30 s window on a warm isolate now costs one
+  KV read.
+- **Builds are memory-frugal end to end:** sources are fetched one at a time,
+  documents are scanned line by line instead of split, suffix collapsing edits
+  the parse set in place, and chunks are packed and written one at a time. The
+  heaviest practical subscription (hagezi ultimate + gambling, 973k merged
+  entries) builds inside the 128 MB isolate instead of dying on it.
+
+### Fixed
+
+- **`merged entries exceed the free-plan ceiling`** — the merged total is now
+  checked *between* subscriptions with the actual numbers in the message, and
+  `BLOCKLIST_ENTRY_LIMIT` moved from 800,000 to 1,000,000 (the build peaks near
+  85 MB there), so a large but legitimate combination rebuilds instead of
+  failing after the work is done.
+
 ### Added
 
 - **Threat feed (TIF) blocking** (`tifProtection`, default off): optional layer

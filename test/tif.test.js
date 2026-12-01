@@ -3,11 +3,13 @@ import assert from 'node:assert/strict';
 import { buildXor16, Xor16 } from '../src/xorfilter.js';
 import { parseTifText, buildTif, TifBuilder, callTifBuilder, tifCheck } from '../src/tifdo.js';
 
-/** Minimal KV mock: get/put/delete/list over a Map. */
+/** Minimal KV mock: get/put/delete/list over a Map, with op counters. */
 function kvMock() {
   const map = new Map();
+  const stats = { puts: 0, deletes: 0, lists: 0 };
   return {
     map,
+    stats,
     /** @param {string} key @param {string=} type @returns {Promise<any>} */
     async get(key, type) {
       const v = map.has(key) ? map.get(key) : null;
@@ -15,11 +17,12 @@ function kvMock() {
       return type === "json" ? JSON.parse(v) : v;
     },
     /** @param {string} key @param {any} val @returns {Promise<void>} */
-    async put(key, val) { map.set(key, val); },
+    async put(key, val) { stats.puts++; map.set(key, val); },
     /** @param {string} key @returns {Promise<void>} */
-    async delete(key) { map.delete(key); },
+    async delete(key) { stats.deletes++; map.delete(key); },
     /** @param {{prefix?: string}=} opts @returns {Promise<KVListResultLike>} */
     async list(opts) {
+      stats.lists++;
       const p = (opts && opts.prefix) || '';
       return { keys: [...map.keys()].filter((k) => k.startsWith(p)).map((name) => ({ name })), list_complete: true, cursor: "" };
     },
@@ -90,6 +93,41 @@ test('buildTif: publishes chunks + filter + meta, reaps stale filters', async ()
     const lines = chunk.split('\n');
     assert.deepEqual(lines, [...lines].sort(), 'chunk sorted');
     assert.equal(await kv.get('tif:filter:999'), null, 'stale filter reaped');
+  } finally {
+    globalThis.fetch = orig;
+  }
+});
+
+test('buildTif: an unchanged upstream revalidates with a 304 and writes nothing', async () => {
+  const kv = kvMock();
+  await kv.put('tif:meta', JSON.stringify({
+    v: 4,
+    source: 'https://tif.example/list',
+    etag: '"abc"',
+    filterKey: 'tif:filter:4',
+    filterBytes: 8,
+    chunkCount: 1,
+    total: 5,
+    spans: [{ min: 'a.test', max: 'z.test' }],
+  }));
+  const keysBefore = [...kv.map.keys()].sort();
+  kv.stats.puts = 0; // drop the seeding write
+  const orig = globalThis.fetch;
+  let sent;
+  globalThis.fetch = async (_input, init) => {
+    sent = init && init.headers
+      ? (/** @type {Record<string, string>} */ (init.headers))['If-None-Match']
+      : undefined;
+    return new Response(null, { status: 304 });
+  };
+  try {
+    const r = await buildTif(kv, 'https://tif.example/list');
+    assert.equal(r.unchanged, true, 'reported as unchanged');
+    assert.equal(r.v, 4, 'the published version stands');
+    assert.equal(sent, '"abc"', 'the stored etag is sent');
+    assert.equal(kv.stats.puts, 0, 'no KV write');
+    assert.equal(kv.stats.deletes, 0, 'no reap');
+    assert.deepEqual([...kv.map.keys()].sort(), keysBefore, 'nothing published, nothing reaped');
   } finally {
     globalThis.fetch = orig;
   }

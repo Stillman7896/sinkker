@@ -48,7 +48,13 @@ globalThis.fetch = async (input, init) => {
     return new Response(buildResponse(q, globalThis.__answers ?? [{ type: 1, rdata: v4rdata('93.184.216.34') }]));
   }
   if (url.includes('cname-trackers')) {
-    return new Response('# cloaked trackers\ntracker.net\ncloak.tracker.net\n', { status: 200 });
+    // Conditional refresh: an etag we already published revalidates with a 304.
+    const headers = (init && init.headers) || {};
+    if ((/** @type {Record<string, string>} */ (headers))['If-None-Match']) return new Response(null, { status: 304 });
+    return new Response('# cloaked trackers\ntracker.net\ncloak.tracker.net\n', {
+      status: 200,
+      headers: { ETag: '"cloak-1"' },
+    });
   }
   throw new Error('unexpected fetch: ' + url);
 };
@@ -1245,5 +1251,47 @@ test('CNAME uncloaking: off by default, blocks when enabled, logs cloaked', asyn
   globalThis.__answers = [{ type: 5, rdata: nameRdata('cdn.brand.com') }, { type: 1, rdata: v4rdata('6.6.6.6') }];
   const safe = new Uint8Array(await (await dohGet(env, q)).arrayBuffer());
   assert.equal(rcode(safe), 0, 'first-party CNAME target passes');
+  globalThis.__answers = undefined;
+});
+
+test('CNAME uncloaking: an unchanged tracker list revalidates with a 304 and writes nothing', async () => {
+  // A published cloak list whose loadedAt has aged out: the refresh must send
+  // the etag it already holds and, on 304, keep the resident copy without a
+  // single KV write (the free plan bills writes to distinct keys).
+  const kv = new FakeKV({
+    'settings:main': JSON.stringify({ cnameUncloaking: true }),
+    'cloak:meta': JSON.stringify({
+      v: 3,
+      chunkCount: 1,
+      total: 2,
+      loadedAt: 1,
+      spans: [{ min: 'cloak.tracker.net', max: 'tracker.net' }],
+      sources: [{
+        url: 'https://raw.githubusercontent.com/AdguardTeam/cname-trackers/master/data/combined_disguised_trackers_justdomains.txt',
+        entries: 2,
+        loadedAt: 1,
+        error: null,
+        etag: '"cloak-1"',
+        exItems: [],
+      }],
+    }),
+    'cloak:c:3:0': 'cloak.tracker.net\ntracker.net',
+  });
+  const env = mkEnv({ kv, d1: new FakeD1() });
+  // Unique name: the answer cache is module-level and keyed by name+epoch.
+  globalThis.__answers = [
+    { type: 5, rdata: nameRdata('shop.cloak.tracker.net') },
+    { type: 1, rdata: v4rdata('6.6.6.6') },
+  ];
+  /** @type {string[]} */ const written = [];
+  const realPut = kv.put.bind(kv);
+  kv.put = /** @param {string} k @param {any} v */ async (k, v) => { written.push(k); return realPut(k, v); };
+  const q = buildQuery('probe.brand.com');
+  const res = new Uint8Array(await (await dohGet(env, q)).arrayBuffer());
+  assert.equal(rcode(res), 3, 'the resident list still blocks');
+  // First load on a cold namespace still bootstraps rules/data:version/bl —
+  // the refresh itself must not touch a single `cloak:` key.
+  const cloakWrites = written.filter((k) => k.startsWith('cloak:'));
+  assert.deepEqual(cloakWrites, [], 'a 304 refresh costs zero KV writes, got: ' + written.join(', '));
   globalThis.__answers = undefined;
 });

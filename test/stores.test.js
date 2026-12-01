@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { RuleStore, normalizeDomain } from '../src/rules.js';
-import { TextSetStore, normalizeTld, normalizeKeyword, normalizeRegex, DATA_VERSION_KEY } from '../src/lists.js';
+import { TextSetStore, normalizeTld, normalizeKeyword, normalizeRegex, DATA_VERSION_KEY, noteSharedVersion } from '../src/lists.js';
 import { RegexEngine } from '../src/filters.js';
 import { SettingsStore, DEFAULT_SETTINGS, clampRetention } from '../src/settings.js';
 import { FakeKV } from './helpers.js';
@@ -352,6 +352,44 @@ test('SettingsStore: update() reads first, so a cold cache never overwrites', as
   await assert.rejects(() => cold.update({ idnBlock: false }), /could not be read/);
   assert.equal(kv2.stats.puts, 0, 'no write at all');
   assert.equal(JSON.parse(kv2.data.get('settings:main') ?? '{}').idnBlock, true);
+});
+
+test('SettingsStore: the blob is read only when data:version moves', async () => {
+  const kv = new FakeKV({
+    'settings:main': JSON.stringify({ idnBlock: true }),
+    'data:version': '1',
+  });
+  /** @type {string[]} */ const reads = [];
+  const realGet = kv.get.bind(kv);
+  kv.get = /** @param {string} k @param {'text'|'json'} [t] */ async (k, t) => { reads.push(k); return realGet(k, t); };
+  const blobReads = () => reads.filter((k) => k === 'settings:main').length;
+
+  const ss = new SettingsStore(kv);
+  assert.equal(await ss.refresh(), true);
+  assert.equal(ss.get().idnBlock, true);
+  assert.equal(blobReads(), 1);
+
+  // Window expired, nothing written: the shared version answer is enough and
+  // the settings blob is left alone (this is the per-isolate read saving).
+  ss.cachedAt = 0;
+  assert.equal(await ss.refresh(), true);
+  assert.equal(blobReads(), 1, 'no blob read while data:version stands still');
+
+  // A save bumps the shared version like every other store.
+  const versionBefore = kv.data.get('data:version');
+  await ss.update({ idnBlock: false });
+  assert.notEqual(kv.data.get('data:version'), versionBefore, 'update() bumps data:version');
+
+  // Another isolate wrote the blob + version: this one picks it up next window
+  // (noteSharedVersion is what its version cache would hold after the read).
+  await kv.put('settings:main', JSON.stringify({ idnBlock: false, logPassed: false }));
+  await kv.put('data:version', '999');
+  noteSharedVersion(kv, '999');
+  ss.cachedAt = 0;
+  assert.equal(await ss.refresh(), true);
+  assert.equal(blobReads(), 2, 'a moved version reloads the blob');
+  assert.equal(ss.get().idnBlock, false);
+  assert.equal(ss.get().logPassed, false);
 });
 
 test('clampRetention: bounds and type checks', () => {

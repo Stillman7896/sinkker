@@ -307,6 +307,11 @@ async function refreshBlocklist(env, kv, ctx, force = false, urls) {
 
       if (data && data.ok) {
         await blocklist.loadMeta(kv);
+        // A revalidated build (every source 304) leaves meta.v alone, so the
+        // loadedAt that drives the 24h refresh would stay stale and every
+        // request would re-invoke the DO. The build just confirmed the list is
+        // current — stamp it here instead of paying a KV write for it.
+        if (blocklist.version >= 0) blocklist.loadedAt = Date.now();
         return;
       }
 
@@ -438,17 +443,29 @@ let tifMetaAt = 0;
 let tifBuildTried = false;
 const tifChunkCache = new Map();
 
-/** Lazy TIF state: meta (60s TTL) + filter blob; triggers one DO build when
+/**
+ * How long a `tif:meta` read is trusted. The DO rewrites it once a day, so a
+ * 10-minute window is plenty fresh and costs 6x fewer KV reads than the old
+ * 60-second poll.
+ */
+const TIF_META_TTL_MS = 10 * 60_000;
+
+/** Lazy TIF state: meta (TTL-cached) + filter blob; triggers one DO build when
  * the toggle is on but nothing is published yet. Never throws. */
 /** @param {Env} env */
 async function ensureTif(env) {
   const kv = boundKv;
   if (!kv) return;
-  if (!tifMeta || Date.now() - tifMetaAt > 60000) {
+  if (!tifMeta || Date.now() - tifMetaAt > TIF_META_TTL_MS) {
     const m = await kv.get('tif:meta', 'json').catch(() => null);
     if (m) {
+      // The filter blob is ~3.5 MB: re-reading it on every poll made this the
+      // single largest KV read item of the deployment. It only changes when
+      // the DO publishes a new version, so drop the resident copy on a new
+      // filterKey/v and otherwise keep serving it from memory.
+      const rebuilt = !tifMeta || m.filterKey !== tifMeta.filterKey || m.v !== tifMeta.v;
       tifMeta = m;
-      tifFilter = null;
+      if (rebuilt) tifFilter = null;
     }
     tifMetaAt = Date.now();
   }
@@ -530,17 +547,45 @@ function cloakedHit(chain) {
 /**
  * Refresh the cloaked-tracker chunks at most once per TTL (KV-persisted
  * freshness via meta.loadedAt); never throws.
+ *
+ * The refresh is a conditional fetch: upstream copies carry an etag, and an
+ * unchanged document answers 304, which only moves the in-memory marker —
+ * zero KV writes. A rebuild costs a chunk write + a delete per key, and this
+ * ran on a timer even when the list had not changed in weeks.
  */
 async function ensureCloaked() {
   if (!cloakedList.chunks.length && boundKv) await cloakedList.loadMeta(boundKv);
   if (cloakedList.size > 0 && Date.now() - cloakedList.loadedAt < CLOAKED_TTL) return;
   if (!boundKv) return;
   try {
-  const res = await fetch(CNAME_TRACKERS_URL, { cf: { cacheTtl: 21600 } });
+    // Only revalidate when the chunks this isolate holds are the ones the
+    // stored etag belongs to — otherwise a 304 would leave us "fresh" with an
+    // empty list.
+    const row = cloakedList.chunks.length ? cloakedList.sources[0] : null;
+    const etag = row && row.etag ? row.etag : null;
+    const res = await fetch(CNAME_TRACKERS_URL, {
+      headers: etag ? { 'If-None-Match': etag } : undefined,
+      cf: { cacheTtl: 21600 },
+    });
+    if (res.status === 304) {
+      cloakedList.loadedAt = Date.now();
+      return;
+    }
     if (res.ok) {
       const text = await res.text();
       const entries = text.split('\n').map((t) => t.trim()).filter(Boolean);
-      const meta = await pipeRebuild(boundKv, 'cloak', { entries, exceptions: [], sources: [] });
+      const meta = await pipeRebuild(boundKv, 'cloak', {
+        entries,
+        exceptions: [],
+        sources: [{
+          url: CNAME_TRACKERS_URL,
+          entries: entries.length,
+          loadedAt: Date.now(),
+          error: null,
+          etag: res.headers.get('etag') || etag,
+          exItems: [],
+        }],
+      });
       await cloakedList.loadFromKV(boundKv, meta);
     }
   } catch { /* best effort */ }
