@@ -65,7 +65,7 @@ export function fromHex(hex) {
   return out;
 }
 
-// ---- HKDF (RFC 5869) ----
+// HKDF (RFC 5869)
 
 /** @param {Uint8Array} key @returns {Promise<CryptoKey>} */
 async function hmacKey(key) {
@@ -92,7 +92,7 @@ export async function hkdfExpand(prk, info, length) {
   return out.slice(0, length);
 }
 
-// ---- HPKE labeled KDF helpers (RFC 9180 §4) ----
+// HPKE labeled KDF helpers (RFC 9180 §4)
 
 /** @param {number} kemId @param {number} kdfId @param {number} aeadId @returns {Uint8Array} */
 function kdfSuiteId(kemId, kdfId, aeadId) {
@@ -118,7 +118,7 @@ async function labeledExpand(prk, label, info, length, suiteId) {
   );
 }
 
-// ---- X25519 ----
+// X25519
 
 /** @param {Uint8Array} sk @param {Uint8Array} pk @returns {Promise<Uint8Array>} */
 export async function x25519(sk, pk) {
@@ -136,7 +136,7 @@ export function x25519PublicKey(sk) {
   return x25519(sk, X25519_BASE);
 }
 
-// ---- HPKE base-mode key schedule (RFC 9180 §5.1) ----
+// HPKE base-mode key schedule (RFC 9180 §5.1)
 
 /**
  * Everything the sender needs after encapsulating to the recipient.
@@ -237,7 +237,7 @@ export async function aeadOpen(key, nonce, aad, ct) {
   return new Uint8Array(pt);
 }
 
-// ---- ODoH wire format (RFC 9230 §5, §6) ----
+// ODoH wire format (RFC 9230 §5, §6)
 
 /**
  * @typedef {object} OdohConfig
@@ -339,7 +339,7 @@ export function responseAad(respNonce) {
   return concat([Uint8Array.of(0x02), u16(respNonce.length), respNonce]);
 }
 
-// ---- Relay URI template (RFC 9230 §4.1, RFC 6570 level 3) ----
+// Relay URI template (RFC 9230 §4.1, RFC 6570 level 3)
 
 const QUERY_TEMPLATE = '{?targethost,targetpath}';
 
@@ -366,7 +366,7 @@ export function expandRelayTemplate(template, host, path) {
   return null;
 }
 
-// ---- Config cache + request preparation ----
+// Config cache + request preparation
 
 /** @type {Map<string, {config: OdohConfig, at: number}>} */
 const configCache = new Map();

@@ -11,7 +11,7 @@ import { FakeKV } from './helpers.js';
 
 const RULES_KEY = 'rules:data';
 
-// ---- RuleStore ----------------------------------------------------------------
+// RuleStore
 
 test('RuleStore: put/list/delete round-trip through one blob', async () => {
   const kv = new FakeKV();
@@ -161,7 +161,7 @@ test('RuleStore: failed legacy scan does not overwrite with empty blob', async (
   assert.equal(kv.data.get(RULES_KEY), '', 'clean install writes empty blob once');
 });
 
-// ---- normalizeDomain -----------------------------------------------------------
+// normalizeDomain
 
 test('normalizeDomain: schemes, wildcards, ports, trailing dots, junk', () => {
   assert.equal(normalizeDomain('HTTPS://Sub.Example.COM/path?q=1'), 'sub.example.com');
@@ -190,7 +190,7 @@ test('normalizeDomain: internationalized names -> A-labels', () => {
   assert.equal(normalizeDomain('a b.com'), '', 'space still rejected for ASCII input');
 });
 
-// ---- TextSetStore --------------------------------------------------------------
+// TextSetStore
 
 test('TextSetStore: TLD normalization + add/remove', async () => {
   const kv = new FakeKV();
@@ -299,7 +299,7 @@ test('RegexEngine: compile cache keyed on set identity, bad pattern does not shi
   assert.equal(eng.test('ads.foo.com'), null, 'dropped patterns no longer match');
 });
 
-// ---- SettingsStore -------------------------------------------------------------
+// SettingsStore
 
 test('SettingsStore: defaults, JSON load, partial update', async () => {
   const kv = new FakeKV();
@@ -402,7 +402,7 @@ test('clampRetention: bounds and type checks', () => {
   assert.ok(Number.isNaN(clampRetention(NaN)));
 });
 
-// ---- bulk import primitives ----------------------------------------------------
+// bulk import primitives
 
 test('TextSetStore: addMany merges in one save; replaceAll swaps wholesale', async () => {
   const kv = new FakeKV();

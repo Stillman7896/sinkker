@@ -46,7 +46,7 @@ const overEntryLimit = computed(
   () => blocklistEntries.value > (blocklist.value?.entryLimit ?? BLOCKLIST_ENTRY_LIMIT)
 );
 
-// ---- endpoint + setup guide ---------------------------------------------------
+// endpoint + setup guide
 
 const endpoint = `${location.origin}/dns-query`;
 const setupOpen = ref(false);

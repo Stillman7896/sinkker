@@ -13,7 +13,7 @@ import { buildQuery, buildResponse, v4rdata } from './helpers.js';
 
 const utf8 = (/** @type {string} */ s) => new TextEncoder().encode(s);
 
-// ---- RFC 9180 A.1.1: DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, AES-128-GCM ----
+// RFC 9180 A.1.1: DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, AES-128-GCM
 
 const V = {
   info: fromHex('4f6465206f6e2061204772656369616e2055726e'),
@@ -68,7 +68,7 @@ test('hpke: seq 0 / seq 1 ciphertexts and the nonce XOR', async () => {
   assert.equal(toHex(opened), toHex(V.pt));
 });
 
-// ---- ODoH config parsing (RFC 9230 §5) ----
+// ODoH config parsing (RFC 9230 §5)
 
 // Captured from https://odoh.cloudflare-dns.com/.well-known/odohconfigs.
 const CLOUDFLARE_CONFIG = fromHex(
@@ -110,7 +110,7 @@ test('odoh: message + plaintext framing round-trips, padding must be zero', () =
   assert.equal(decodeMessage(Uint8Array.of(1, 0, 8)), null, 'short body');
 });
 
-// ---- relay templates (RFC 9230 §4.1) ----
+// relay templates (RFC 9230 §4.1)
 
 test('odoh: relay templates accept only targethost + targetpath over https', () => {
   assert.equal(
@@ -127,7 +127,7 @@ test('odoh: relay templates accept only targethost + targetpath over https', () 
   );
 });
 
-// ---- full exchange: client half here, target half from the same primitives ----
+// full exchange: client half here, target half from the same primitives
 
 /**
  * A minimal ODoH target: decrypt a query and seal a response, following

@@ -173,7 +173,7 @@ test('buildBlockedResponse: a truncated query degrades to REFUSED instead of a b
   assert.equal(buildBlockedResponse(junk, 'refused')[3] & 0x0f, 5);
 });
 
-// ---- CNAME uncloaking helpers ----
+// CNAME uncloaking helpers
 
 /** @param {string} target @returns {Uint8Array} */
 function cnameRR(target) {

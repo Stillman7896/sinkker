@@ -2,7 +2,6 @@
 // Caller passes entries already suffix-collapsed. Keys: <prefix>:c:<v>:<i>
 //
 // WHY THE CHUNKS ARE BIG
-// ----------------------
 // Every rebuild writes one key per chunk and deletes the previous version's
 // keys, so the key count IS the write bill: Workers KV only allows 1 000
 // writes/day on the free plan. A value may be up to 25 MB, so a few multi-MB

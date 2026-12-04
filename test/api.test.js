@@ -58,7 +58,7 @@ function cookieFrom(res) {
   return sc.split(';')[0];
 }
 
-// ---- session ------------------------------------------------------------------
+// session
 
 test('session: unconfigured password -> 503 everywhere', async () => {
   const kv = new FakeKV();
@@ -108,7 +108,7 @@ test('auth: cookie grants access, missing cookie -> 401 without WWW-Authenticate
   assert.equal(wrongCookie.status, 401);
 });
 
-// ---- rules --------------------------------------------------------------------
+// rules
 
 test('rules: add/get/delete with validation', async () => {
   const kv = new FakeKV();
@@ -203,7 +203,7 @@ test('rules: unknown route -> 404 (not swallowed by logs guard)', async () => {
   assert.equal(res.status, 404);
 });
 
-// ---- test endpoint -------------------------------------------------------------
+// test endpoint
 
 test('test endpoint: delegates to injected pipeline', async () => {
   const kv = new FakeKV();
@@ -244,7 +244,7 @@ test('test endpoint: internationalized input probes the A-label and reports both
   assert.equal(noDot.status, 400, 'still validated as a domain');
 });
 
-// ---- settings -----------------------------------------------------------------
+// settings
 
 test('settings: upstream provider + presets travel with the settings payload', async () => {
   const kv = new FakeKV();
@@ -416,7 +416,7 @@ test('settings: GET defaults, POST patch incl. retention validation', async () =
   assert.equal(noValid.status, 400);
 });
 
-// ---- filter lists --------------------------------------------------------------
+// filter lists
 
 test('filters: tlds + keywords CRUD with validation', async () => {
   const kv = new FakeKV();
@@ -524,7 +524,7 @@ test('filters: GET loads stored lists from KV on a cold isolate', async () => {
   assert.deepEqual(tlds.items, ['zip']);
 });
 
-// ---- logs without D1 ------------------------------------------------------------
+// logs without D1
 
 test('logs: missing D1 binding -> 501 (not 503, not 404)', async () => {
   const kv = new FakeKV();
@@ -538,7 +538,7 @@ test('logs: missing D1 binding -> 501 (not 503, not 404)', async () => {
   assert.equal((await res.json()).code, 'no_d1');
 });
 
-// ---- logs stats (D1) -----------------------------------------------------------
+// logs stats (D1)
 
 // Minimal D1 for the stats endpoint: each prepare() sniffed and bound to a
 // canned handler that matches the real GROUP BY queries in dashboard.js.
@@ -657,7 +657,7 @@ test('logs/stats: D1 failure serves the stale cache, else 503 d1_error', async (
   assert.equal((await empty.json()).code, 'd1_error');
 });
 
-// ---- logs list: client / untagged filters (D1) ----------------------------------
+// logs list: client / untagged filters (D1)
 
 // In-memory D1 for /api/logs: WHERE args are really applied, so the client
 // and untagged filters are verified end to end instead of just sniffed.
@@ -905,7 +905,7 @@ test('logs list: small sets report an exact total and stop paging', async () => 
   assert.equal(page2.hasMore, false, 'exact multiple of the page size ends pagination');
 });
 
-// ---- config backup: export / import --------------------------------------------
+// config backup: export / import
 
 /** @param {KVLike} kv */
 async function login(kv) {
@@ -1036,7 +1036,7 @@ test('session: DELETE clears the dashboard cookie', async () => {
   assert.match(sc, /Max-Age=0/);
 });
 
-// ---- response routes -----------------------------------------------------------
+// response routes
 
 test('routes: add / list / delete with validation', async () => {
   const kv = new FakeKV();
@@ -1108,7 +1108,7 @@ test('routes: export + import round-trip (merge keeps, replace clears)', async (
   assert.deepEqual(left.routes.map((/** @type {RouteRule} */ r) => r.domain), ['only.example.com']);
 });
 
-// ---- upstream connection test --------------------------------------------------
+// upstream connection test
 
 test('upstream test: unknown provider and bad custom URL are rejected with 400', async () => {
   const kv = new FakeKV();
@@ -1162,7 +1162,7 @@ test('upstream test: sends a probe query and reports latency + sample answer', a
   }
 });
 
-// ---- blocklist subscriptions ---------------------------------------------------
+// blocklist subscriptions
 
 test('blocklists: the deploy default is one ordinary, deletable entry', async () => {
   const kv = new FakeKV();
@@ -1301,7 +1301,7 @@ test('settings: blocklistUrls validation in the patch', async () => {
   assert.equal(JSON.parse(kv.data.get('settings:main') ?? '{}').blocklistUrls, null);
 });
 
-// ---- log deletes vs the FTS search index ---------------------------------------
+// log deletes vs the FTS search index
 
 test('settings: minCacheTtl toggles like any other boolean', async () => {
   const kv = new FakeKV({ 'settings:main': JSON.stringify({ minCacheTtl: true, idnBlock: true }) });

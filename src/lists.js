@@ -1,7 +1,6 @@
 // lists.js — Newline-delimited string sets persisted as a single KV blob.
 //
 // WHY A BLOB INSTEAD OF ONE KEY PER ENTRY
-// ----------------------------------------
 // Cloudflare KV has *unlimited* keys per namespace, so key count is never the
 // issue. The binding limits are:
 //   • 1,000 KV operations per Worker invocation  — a `list()` + N `get()` for
@@ -11,7 +10,6 @@
 // read only when something changed), and a write costs 2 writes total.
 //
 // SHARED VERSION KEY
-// ------------------
 // Every KV-backed store bumps the same `data:version` key on write, so a single
 // tiny read per cache TTL tells *all* stores whether to re-read their blob.
 
@@ -19,7 +17,7 @@ const CACHE_TTL_MS = 30_000;
 
 export const DATA_VERSION_KEY = 'data:version';
 
-// ---- Shared version read ----------------------------------------------------
+// Shared version read
 // Every blob store watches the same `data:version` key, so the read is shared
 // per KV binding: N stores cost ONE KV read per window instead of N. Keyed by
 // the binding object, so a namespace switch (or the test doubles) never see

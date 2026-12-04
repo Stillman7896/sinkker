@@ -16,7 +16,7 @@ import { FakeKV } from './helpers.js';
 const q = (/** @type {string} */ name, /** @type {number} */ qtype = 1) => buildQueryMessage(name, qtype);
 const ancount = (/** @type {Uint8Array} */ buf) => (buf[6] << 8) | buf[7];
 
-// ---- values ----
+// values
 
 test('route values: IP literals pick the record type, hostnames become CNAMEs', () => {
   assert.deepEqual(normalizeRouteValue('192.168.1.10'), { type: 'a', value: '192.168.1.10' });
@@ -58,7 +58,7 @@ test('normalizeRoute: rejects a type that contradicts the value', () => {
   assert.equal(parseRouteLine('a.example.com\ta\tnonsense\t60'), null);
 });
 
-// ---- store ----
+// store
 
 test('RouteStore: put/list/delete persist one KV blob and match subdomains', async () => {
   const kv = new FakeKV();
@@ -113,7 +113,7 @@ test('RouteStore: import merge/replace reports what it applied', async () => {
   assert.deepEqual(store.list().map((r) => r.domain), ['b.example.com']);
 });
 
-// ---- answers ----
+// answers
 
 test('routeRecords: only the covered type is answered; others are NODATA', () => {
   const a = routeRecords({ type: 'a', value: '192.168.1.10', ttl: 60 }, 'printer.home.lan', RR.A);
@@ -181,7 +181,7 @@ test('wire helpers: questionEnd, IP parsers, summariseAnswers guards', () => {
   assert.equal(summariseAnswers(truncated)?.count, 0, 'truncated answer section is tolerated');
 });
 
-// ---- precedence ----
+// precedence
 
 test('filters: a route outranks allow/deny rules and the blocklist', () => {
   const routeStore = /** @type {any} */ ({

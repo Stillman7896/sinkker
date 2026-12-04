@@ -62,7 +62,7 @@ const TTL_TOGGLE = {
 const retention = ref(state.settings ? String(state.settings.logRetentionDays) : '30');
 const retentionError = ref('');
 
-// ---- blocked query response
+// blocked query response
 
 const blockedResponseOptions = [
   { value: 'nxdomain', label: 'NXDOMAIN — the name does not exist' },
@@ -142,7 +142,7 @@ async function saveRetention() {
   }
 }
 
-// ---- threat feed (TIF)
+// threat feed (TIF)
 
 const tifMeta = ref(null);
 const tifBuilder = ref(false);
@@ -166,7 +166,7 @@ async function rebuildTif() {
 }
 onMounted(loadTif);
 
-// ---- upstream resolver
+// upstream resolver
 
 const provider = ref(state.settings?.upstreamPreset || '');
 const customUrl = ref(state.settings?.upstreamUrl || '');
@@ -235,7 +235,7 @@ function applyConfig(r) {
   if ('fallback' in r) state.fallback = r.fallback;
 }
 
-// ---- fallback server
+// fallback server
 
 const fallbackUrl = ref(state.settings?.upstreamFallbackUrl || '');
 const fallbackOn = computed(() => state.settings?.upstreamFailover !== false);
@@ -346,7 +346,7 @@ async function testConnection() {
   }).catch(() => {});
 }
 
-// ---- domain response routing
+// domain response routing
 
 const routeDomain = ref('');
 const routeValue = ref('');

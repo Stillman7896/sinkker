@@ -8,7 +8,7 @@ import { MAX_SOURCE_BYTES } from '../src/blocklist.js';
 import { summariseAnswers, minTtl } from '../src/dns.js';
 import { buildQuery, buildResponse, v4rdata, FakeKV } from './helpers.js';
 
-// ---- fake Workers globals (must precede any query that triggers loads) -------
+// fake Workers globals (must precede any query that triggers loads)
 
 const BLOCKLIST_URL = 'https://list.test/regression/domains';
 const SECOND_LIST_URL = 'https://second.test/lists/extra';
@@ -124,7 +124,7 @@ class FakeD1 {
   }
 }
 
-// ---- env / request helpers -----------------------------------------------------
+// env / request helpers
 
 /**
  * @param {{RULES?: KVLike, kv?: FakeKV, d1?: FakeD1, password?: string, assets?: unknown}} [overrides]
@@ -182,7 +182,7 @@ const rcode = (buf) => buf[3] & 0x0f;
 /** @param {Uint8Array} buf */
 const ancount = (buf) => (buf[6] << 8) | buf[7];
 
-// ---- tests ---------------------------------------------------------------------
+// tests
 
 // NOTE: fixtures use routable TLDs (.com/.net/.org), never .example/.test —
 // those are RFC 6761/6762 special-use and the default rebindProtection would
@@ -496,7 +496,7 @@ test('logPassed=false: passed queries unlogged, blocked still logged', async () 
   assert.equal(d1.rows[0].status, 'blocklist');
 });
 
-// ---- log dedup -----------------------------------------------------------------
+// log dedup
 
 test('log dedup: identical verdict collapses for 30s; a verdict flip and an expired window both log', async () => {
   const kv = new FakeKV();
@@ -530,7 +530,7 @@ test('log dedup: identical verdict collapses for 30s; a verdict flip and an expi
   assert.equal(d1.rows.length, 3, 'window elapsed -> written again');
 });
 
-// ---- client tagging ------------------------------------------------------------
+// client tagging
 
 test('client tag via ?tag= lands in the log row; untagged queries stay null', async () => {
   const d1 = new FakeD1();
@@ -580,7 +580,7 @@ test('?tag= wins over the path suffix; an unusable tag is rejected before loggin
   assert.equal(d1.rows.length, 1, 'rejected requests never reach the log');
 });
 
-// ---- answer cache ----------------------------------------------------------------
+// answer cache
 
 test('answer cache: repeat query skips upstream and gets its own transaction ID', async () => {
   const d1 = new FakeD1();
@@ -653,7 +653,7 @@ test('answer cache: a custom rule added via the API busts the cached answer', as
   globalThis.__answers = undefined;
 });
 
-// ---- response routes -------------------------------------------------------------
+// response routes
 
 /** @param {Uint8Array} buf @returns {string|null} first A/AAAA answer as text */
 const firstA = (buf) => summariseAnswers(buf)?.sample ?? null;
@@ -795,7 +795,7 @@ test('upstream: choosing a provider in settings changes where queries go', async
   }
 });
 
-// ---- regex filter ----------------------------------------------------------------
+// regex filter
 
 test('regex: regexBlock=true blocks a matching name, non-matching passes upstream', async () => {
   const { FakeKV: KV } = await import('./helpers.js');
@@ -821,7 +821,7 @@ test('regex: regexBlock=true blocks a matching name, non-matching passes upstrea
   assert.equal(d1.rows[1].status, 'none', 'non-matching query logged as none');
 });
 
-// ---- upstream failover -------------------------------------------------------------
+// upstream failover
 
 const FALLBACK_URL = 'https://cloudflare-dns.com/dns-query';
 
@@ -933,7 +933,7 @@ test('failover: healthz states which fallback server is in play', async () => {
   assert.equal(hz2.fallback.source, 'settings');
 });
 
-// ---- negative caching ---------------------------------------------------------------
+// negative caching
 
 test('negative cache: NXDOMAIN is answered from cache for a short window', async () => {
   const { FakeKV: KV } = await import('./helpers.js');
@@ -997,7 +997,7 @@ test('negative cache: NODATA (NOERROR, zero answers) caches briefly too', async 
   }
 });
 
-// ---- multi-subscription blocklists ---------------------------------------------
+// multi-subscription blocklists
 
 /** Session cookie for the default test password.
  * @param {Env} env
@@ -1150,7 +1150,7 @@ test('healthz: a failed blocklist load is reported, not thrown', async () => {
   assert.equal(await dns.text(), 'blocklist unavailable');
 });
 
-// ---- reset hatch ---------------------------------------------------------------
+// reset hatch
 
 test('healthz/reset: wrong password leaves the configuration alone', async () => {
   const kv = new FakeKV({ 'settings:main': '{"blocklistUrls":["https://big.test/list"]}' });
@@ -1250,7 +1250,7 @@ test('blocklist: an oversized document is refused before parsing and marked on t
   }
 });
 
-// ---- CNAME uncloaking ----
+// CNAME uncloaking
 
 /** @param {string} name @returns {number[]} */
 function nameRdata(name) {
@@ -1344,7 +1344,7 @@ test('CNAME uncloaking: an unchanged tracker list revalidates with a 304 and wri
   globalThis.__answers = undefined;
 });
 
-// ---- minimum cache TTL (settings.minCacheTtl) ---------------------------------
+// minimum cache TTL (settings.minCacheTtl)
 
 test('minCacheTtl: off keeps the upstream TTL, on raises answer and cache to 300 s', async () => {
   const kv = new FakeKV();

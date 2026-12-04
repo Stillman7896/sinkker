@@ -143,7 +143,7 @@ export function runQueryFilters(stores, settings, name) {
   return { status: 'none', filter: 'upstream', matched: null };
 }
 
-// ---- Answer-level rebinding: private IP inspection (works on Buf or Uint8Array) ----
+// Answer-level rebinding: private IP inspection (works on Buf or Uint8Array)
 
 /** @param {Uint8Array} b @param {number} o @returns {number} */
 function rd16(b, o) { return ((b[o] & 0xff) << 8) | (b[o + 1] & 0xff); }

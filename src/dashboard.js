@@ -193,7 +193,7 @@ function buildWhere(entries) {
   return { where, args };
 }
 
-// ---- D1 read-budget: FTS index for log search -------------------------------
+// D1 read-budget: FTS index for log search
 //
 // A `LIKE '%x%'` search scans the whole 30-day table twice (rows + COUNT),
 // which alone can exhaust the D1 free tier (5M rows read/day). Searches of
@@ -424,7 +424,7 @@ function settingsPatch(source, current = {}) {
 export async function handleApi(request, env, url, ctx) {
   const { rules, routes, settings, keywords, regex, tlds, testFn } = ctx;
 
-  // ---- Login: POST /api/session { password } or Authorization: Bearer <pw> ----
+  // Login: POST /api/session { password } or Authorization: Bearer <pw>
   if (url.pathname === '/api/session' && request.method === 'POST') {
     if (!isConfigured(env)) {
       return json({ error: 'Password not configured', code: 'unconfigured' }, { status: 503 });
@@ -451,7 +451,7 @@ export async function handleApi(request, env, url, ctx) {
     return res;
   }
 
-  // ---- Sign out: DELETE /api/session ----
+  // Sign out: DELETE /api/session
   if (url.pathname === '/api/session' && request.method === 'DELETE') {
     const res = json({ ok: true });
     res.headers.append(
@@ -461,7 +461,7 @@ export async function handleApi(request, env, url, ctx) {
     return res;
   }
 
-  // ---- Everything else requires a valid session ----
+  // Everything else requires a valid session
   if (!isConfigured(env)) {
     return json({ error: 'Password not configured', code: 'unconfigured' }, { status: 503 });
   }
@@ -473,7 +473,7 @@ export async function handleApi(request, env, url, ctx) {
 
   const path = url.pathname;
 
-  // ---- custom rules ----
+  // custom rules
   if (path === '/api/rules' && request.method === 'GET') {
     await rules.refresh(true);
     const custom = (await rules.list()).map((r) => ({ ...r, src: 'custom' }));
@@ -533,7 +533,7 @@ export async function handleApi(request, env, url, ctx) {
     return json({ ok: true, added, skipped });
   }
 
-  // ---- response routes: fixed answers for a domain and its subdomains ----
+  // response routes: fixed answers for a domain and its subdomains
   if (path === '/api/routes' && request.method === 'GET') {
     if (!routes) return json({ error: 'routes not available' }, { status: 501 });
     await routes.refresh(true);
@@ -561,7 +561,7 @@ export async function handleApi(request, env, url, ctx) {
     return json({ ok: true, existed });
   }
 
-  // ---- test domain: full server-side pipeline (custom rules + blocklist + policies) ----
+  // test domain: full server-side pipeline (custom rules + blocklist + policies)
   if (path === '/api/test' && request.method === 'GET') {
     const domain = normalizeDomain(url.searchParams.get('domain') || '');
     if (!domain) return json({ error: 'invalid domain' }, { status: 400 });
@@ -575,7 +575,7 @@ export async function handleApi(request, env, url, ctx) {
     return json({ ...result, unicode: unicode === domain ? null : unicode });
   }
 
-  // ---- TIF threat filter status + manual rebuild ----
+  // TIF threat filter status + manual rebuild
   if (path === '/api/tif') {
     if (request.method === 'GET') {
       const meta = env.RULES ? await env.RULES.get('tif:meta', 'json').catch(() => null) : null;
@@ -594,7 +594,7 @@ export async function handleApi(request, env, url, ctx) {
     return json({ error: 'method not allowed' }, { status: 405 });
   }
 
-  // ---- settings (KV, persistent) ----
+  // settings (KV, persistent)
   if (path === '/api/settings') {
     if (!settings) return json({ error: 'settings not available' }, { status: 501 });
 
@@ -643,7 +643,7 @@ export async function handleApi(request, env, url, ctx) {
     }
   }
 
-  // ---- upstream connection test: one real query, reported with latency ----
+  // upstream connection test: one real query, reported with latency
   if (path === '/api/upstream/test' && request.method === 'POST') {
     let body;
     try { body = await request.json(); } catch { return json({ error: 'bad json' }, { status: 400 }); }
@@ -673,7 +673,7 @@ export async function handleApi(request, env, url, ctx) {
     return json(await probeUpstream(candidate));
   }
 
-  // ---- blocklist subscriptions: presets, category switches, custom URLs ----
+  // blocklist subscriptions: presets, category switches, custom URLs
   if (path === '/api/blocklists' || path === '/api/blocklists/refresh') {
     if (!settings) return json({ error: 'settings not available' }, { status: 501 });
     if (!(await settings.refresh(true))) {
@@ -781,7 +781,7 @@ export async function handleApi(request, env, url, ctx) {
     }
   }
 
-  // ---- config backup: export / import ----
+  // config backup: export / import
   if (path === '/api/export' && request.method === 'GET') {
     await Promise.all([
       settings.refresh(true),
@@ -874,7 +874,7 @@ export async function handleApi(request, env, url, ctx) {
     return json({ ok: true, ...summary });
   }
 
-  // ---- filter lists: blocked TLDs + blocked keywords + regex ----
+  // filter lists: blocked TLDs + blocked keywords + regex
   const listMatch = path.match(/^\/api\/filters\/(keywords|tlds|regex)$/);
   if (listMatch) {
     const which = listMatch[1];
@@ -910,7 +910,7 @@ export async function handleApi(request, env, url, ctx) {
     }
   }
 
-  // ---- logs (D1) ----
+  // logs (D1)
   const isLogsPath = path === '/api/logs' || path.startsWith('/api/logs/');
   if (isLogsPath) {
     const logs = env.LOGS;
@@ -1006,7 +1006,7 @@ export async function handleApi(request, env, url, ctx) {
         });
       }
       // DELETE /api/logs?search=&status=&client=&untagged=&clear=1
-      // -> delete matching (or all with clear=1)
+      // > delete matching (or all with clear=1)
       if (request.method === 'DELETE') {
         if (!cond && url.searchParams.get('clear') !== '1') {
           return json({ error: 'use ?clear=1 to delete all logs' }, { status: 400 });

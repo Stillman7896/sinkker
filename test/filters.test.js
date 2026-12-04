@@ -7,7 +7,7 @@ import {
 } from '../src/filters.js';
 import { buildQuery, buildResponse, v4rdata, v6rdata } from './helpers.js';
 
-// ---- fixtures ----------------------------------------------------------------
+// fixtures
 
 const ON = { rebindProtection: true, idnBlock: true, tldBlock: true, keywordBlock: true, regexBlock: true };
 const OFF = { rebindProtection: false, idnBlock: false, tldBlock: false, keywordBlock: false, regexBlock: false };
@@ -65,7 +65,7 @@ function mkStores({ rules = [], block = [], except = [], keywords = [], tlds = [
   };
 }
 
-// ---- tld / rebinding / idn helpers -------------------------------------------
+// tld / rebinding / idn helpers
 
 test('tldOf: last label of dotted names, empty when single label', () => {
   assert.equal(tldOf('a.example.com'), 'com');
@@ -93,7 +93,7 @@ test('idnHit: punycode anywhere, non-ascii bytes, clean ascii', () => {
   assert.equal(idnHit('раypal.com'), '<non-ascii>');
 });
 
-// ---- runQueryFilters precedence ----------------------------------------------
+// runQueryFilters precedence
 
 test('precedence: allow beats deny, blocklist, and every policy', () => {
   const s = mkStores({
@@ -204,7 +204,7 @@ test('regex: allow/deny/blocklist/tld still run first', () => {
   );
 });
 
-// ---- private address classification ------------------------------------------
+// private address classification
 
 /**
  * @param {string} ip
@@ -255,7 +255,7 @@ test('isPrivateV6: loopback, ULA, link-local, v4-mapped', () => {
   assert.equal(w('::ffff:8.8.8.8'), false, 'v4-mapped public');
 });
 
-// ---- privateAnswerIP over synthetic wire messages ----------------------------
+// privateAnswerIP over synthetic wire messages
 
 test('privateAnswerIP: public A -> null', () => {
   const resp = buildResponse(buildQuery('ok.example'), [{ type: 1, rdata: v4rdata('93.184.216.34') }]);
@@ -296,7 +296,7 @@ test('privateAnswerIP: degenerate buffers -> null', () => {
   assert.equal(privateAnswerIP(q.slice(0, 30)), null, 'truncated answer -> null');
 });
 
-// ---- blocklist @@ exceptions --------------------------------------------------
+// blocklist @@ exceptions
 
 test('exceptions: @@ cancels the blocklist hit, name resolves as none', () => {
   const s = mkStores({ block: ['example.com'], except: ['sub.example.com'] });

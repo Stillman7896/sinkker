@@ -126,7 +126,7 @@ test('exceptionRules: sorted allow rows tagged with the blocklist source', () =>
   assert.deepEqual(bl.exceptionRules(), [], 'no @@ lines -> no rows');
 });
 
-// ---- parseBlocklist -----------------------------------------------------------
+// parseBlocklist
 
 test('parseBlocklist: returns blocking and exception sets without a Blocklist', () => {
   const { domains, exceptions } = parseBlocklist([
@@ -142,7 +142,7 @@ test('parseBlocklist: returns blocking and exception sets without a Blocklist', 
   assert.deepEqual(parseBlocklist('').domains.size, 0, 'empty document is not an error');
 });
 
-// ---- multi-source subscriptions ------------------------------------------------
+// multi-source subscriptions
 
 test('multi-source: the union answers, one list can be dropped without the other', () => {
   const bl = new Blocklist();
@@ -209,7 +209,7 @@ test('listSources: sorted per-subscription numbers, anonymous load excluded', ()
     'touching one source never clears another');
 });
 
-// ---- normalizeBlocklistUrls ----------------------------------------------------
+// normalizeBlocklistUrls
 
 test('normalizeBlocklistUrls: https only, trimmed, de-duplicated, practical cap', () => {
   const a = 'https://a.test/list';
@@ -228,7 +228,7 @@ test('normalizeBlocklistUrls: credentials in the URL are refused', () => {
   assert.deepEqual(normalizeBlocklistUrls(['https://a.test/list']), ['https://a.test/list']);
 });
 
-// ---- effectiveBlocklistUrls (tri-state) -----------------------------------------
+// effectiveBlocklistUrls (tri-state)
 
 test('effectiveBlocklistUrls: null -> the deployment variable as its one entry', () => {
   const env = { BLOCKLIST_URL: 'https://env.test/list' };

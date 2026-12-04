@@ -53,7 +53,7 @@ const RESP_CACHE_MAX = 2048; // isolate answer-cache cap (entries)
 const CACHE_ORIGIN = 'https://answer.cache/';
 const PRUNE_EVERY = 500; // opportunistic D1 retention batch size
 
-// ---- Per-isolate singletons (one shared KV namespace) ----
+// Per-isolate singletons (one shared KV namespace)
 const blocklist = new BlobBlocklist('bl');
 
 
@@ -428,7 +428,7 @@ async function ensureBlocklist(env, ctx, force = false) {
   await refreshBlocklist(env, kv, ctx, force, desired);
 }
 
-// ---- CNAME uncloaking (opt-in toggle; list auto-loaded per isolate) ----
+// CNAME uncloaking (opt-in toggle; list auto-loaded per isolate)
 
 /** AdGuard's auto-updated list of tracker domains hidden behind CNAMEs. */
 const CNAME_TRACKERS_URL =
@@ -436,7 +436,7 @@ const CNAME_TRACKERS_URL =
 const CLOAKED_TTL = 6 * 3600 * 1000;
 const cloakedList = new BlobBlocklist('cloak');
 
-// ---- TIF threat filter (XOR-16 + sorted-chunk verify; built by the DO) ----
+// TIF threat filter (XOR-16 + sorted-chunk verify; built by the DO)
 /** @type {import('./xorfilter.js').Xor16|null} */
 let tifFilter = null;
 /** @type {any} */
@@ -668,7 +668,7 @@ async function forceRefreshStores() {
   ]);
 }
 
-// ---- D1 audit logging ----
+// D1 audit logging
 
 let logsReady = false;
 let logsMigrated = false;
@@ -769,7 +769,7 @@ async function logQuery(env, domain, status, filter, qtype, retentionDays, clien
   }
 }
 
-// ---- Response builders ----
+// Response builders
 
 /** @param {Uint8Array} queryBuf @param {number} [maxAge] @returns {Response} */
 function refused(queryBuf, maxAge = 30) {
@@ -787,7 +787,7 @@ function upstreamFailure(queryBuf) {
   });
 }
 
-// ---- Answer cache (isolate LRU in front of the edge cache) ----
+// Answer cache (isolate LRU in front of the edge cache)
 // Keyed by config epoch + QNAME + QTYPE + DNSSEC-OK bit: cache hits survive
 // across clients (the transaction ID is patched per query), and any rule or
 // filter-toggle change rotates the epoch so a stale verdict is never served.
@@ -919,7 +919,7 @@ async function respond(bytes, key, maxAge, ctx) {
   });
 }
 
-// ---- Main query handler ----
+// Main query handler
 
 /** A tag is 1-63 chars of [a-z0-9_-], lowercased; the first char is a letter/digit. */
 const TAG_RE = /^[a-z0-9](?:[a-z0-9_-]{0,62})$/;
@@ -1053,7 +1053,7 @@ async function handleQuery(queryBuf, env, ctx, client = null) {
   return upstreamFailure(queryBuf);
 }
 
-// ---- Test endpoint (mirrors the live pipeline) ----
+// Test endpoint (mirrors the live pipeline)
 
 /** @param {string} domain @param {Env} env @param {ExecutionContext} [ctx] @returns {Promise<unknown>} */
 async function testDomain(domain, env, ctx) {
@@ -1149,7 +1149,7 @@ async function settle(work, label) {
   }
 }
 
-// ---- Worker entry ----
+// Worker entry
 
 export default {
   /** @param {Request} request @param {Env} env @param {ExecutionContext} [ctx] */
@@ -1157,7 +1157,7 @@ export default {
     const url = new URL(request.url);
     ensureKv(env);
 
-    // ---- dashboard API ----
+    // dashboard API
     if (url.pathname.startsWith('/api/')) {
       return handleApi(request, env, url, {
         rules: ruleStore,
@@ -1174,7 +1174,7 @@ export default {
       });
     }
 
-    // ---- escape hatch: wipe the KV configuration without the dashboard ----
+    // escape hatch: wipe the KV configuration without the dashboard
     // Defense for a deployment whose own configuration blew its CPU or memory
     // budget: /api/* is unreachable then, but this route touches no store and
     // needs only the dashboard password, so one curl restores a worker that
@@ -1223,7 +1223,7 @@ export default {
       });
     }
 
-    // ---- health ----
+    // health
     if (url.pathname === '/healthz') {
       // Health must answer even when degraded: a failed blocklist load or
       // store refresh is reported in the body instead of escaping as an
@@ -1265,7 +1265,7 @@ export default {
       }, { status: problems.length === 0 ? 200 : 503 });
     }
 
-    // ---- root redirect for browsers ----
+    // root redirect for browsers
     if (url.pathname === '/') {
       const accept = request.headers.get('accept') || '';
       if (accept.includes('text/html')) {
@@ -1273,7 +1273,7 @@ export default {
       }
     }
 
-    // ---- /dns-query, optionally suffixed with the client tag ----
+    // /dns-query, optionally suffixed with the client tag
     const dnsPath = url.pathname.match(/^\/dns-query(?:\/([^/?]+))?$/);
     if (!dnsPath) {
       if (env.ASSETS) return env.ASSETS.fetch(request);

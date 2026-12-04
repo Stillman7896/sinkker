@@ -50,7 +50,7 @@ export const state = reactive({
 
 export const pendingCount = computed(() => Object.keys(state.ops).length);
 
-// ---- routing (hash so a refresh keeps the open view) ----
+// routing (hash so a refresh keeps the open view)
 export function setRoute(id) {
   if (!VIEWS.some((v) => v.id === id)) id = 'overview';
   if (state.route !== id) location.hash = `#/${id}`;
@@ -62,7 +62,7 @@ function syncHash() {
   else location.replace('#/overview');
 }
 
-// ---- notifications ----
+// notifications
 // Timers follow the toast's current ttl (pending -> saved can set it later).
 const dismissTimers = new Map();
 
@@ -110,7 +110,7 @@ export function dismissToast(id) {
   if (i >= 0) state.toasts.splice(i, 1);
 }
 
-// ---- "ing" copy for the pending alert, derived from the button's label ----
+// "ing" copy for the pending alert, derived from the button's label
 export function ing(verb) {
   const [head, ...rest] = verb.split(' ');
   const stem = head.endsWith('e') ? head.slice(0, -1) : head;
@@ -182,7 +182,7 @@ state.flash = function flash(key, kind, ms = 1500) {
   }, ms);
 };
 
-// ---- session / data ----
+// session / data
 export async function boot() {
   state.phase = 'boot';
   state.bootError = null;

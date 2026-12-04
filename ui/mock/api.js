@@ -231,7 +231,7 @@ export function mockApi(req, res, next) {
       return;
     }
 
-    // ---- rules ----
+    // rules
     if (p === '/api/rules' && req.method === 'GET') {
       json(res, 200, { rules: fixtures.rules });
       return;
@@ -269,7 +269,7 @@ export function mockApi(req, res, next) {
       return json(res, 200, { ok: true, added: valid.length, skipped: [] });
     }
 
-    // ---- probe ----
+    // probe
     if (p === '/api/test' && req.method === 'GET') {
       const domain = normalizeDomain(url.searchParams.get('domain') || '');
       if (!domain) return json(res, 400, { error: 'invalid domain' });
@@ -293,7 +293,7 @@ export function mockApi(req, res, next) {
       });
     }
 
-    // ---- settings ----
+    // settings
     if (p === '/api/settings') {
       if (req.method === 'GET') {
         return json(res, 200, {
@@ -316,7 +316,7 @@ export function mockApi(req, res, next) {
       }
     }
 
-    // ---- upstream connection test (hits the network from `vite dev`) ----
+    // upstream connection test (hits the network from `vite dev`)
     if (p === '/api/upstream/test' && req.method === 'POST') {
       const preset = body && body.preset ? findPreset(body.preset) : undefined;
       if (body && body.preset && !preset) return json(res, 400, { error: 'unknown upstream provider' });
@@ -336,7 +336,7 @@ export function mockApi(req, res, next) {
       return json(res, 200, await probeUpstream(candidate));
     }
 
-    // ---- response routes ----
+    // response routes
     if (p === '/api/routes') {
       if (req.method === 'GET') return json(res, 200, { routes: fixtures.routes });
       if (req.method === 'POST') {
@@ -355,7 +355,7 @@ export function mockApi(req, res, next) {
       }
     }
 
-    // ---- export / import ----
+    // export / import
     if (p === '/api/export' && req.method === 'GET') {
       return json(res, 200, {
         version: 1,
@@ -406,7 +406,7 @@ export function mockApi(req, res, next) {
       return json(res, 200, { ok: true, ...summary });
     }
 
-    // ---- blocklist subscriptions (mirrors dashboard.js /api/blocklists) ----
+    // blocklist subscriptions (mirrors dashboard.js /api/blocklists)
     if (p === '/api/blocklists' || p === '/api/blocklists/refresh') {
       // Recompute the merged totals the warning label reads, then hand back
       // the same shape the worker returns.
@@ -460,7 +460,7 @@ export function mockApi(req, res, next) {
       }
     }
 
-    // ---- filter lists ----
+    // filter lists
     const listMatch = p.match(/^\/api\/filters\/(keywords|tlds|regex)$/);
     if (listMatch) {
       const which = listMatch[1];
@@ -482,7 +482,7 @@ export function mockApi(req, res, next) {
       }
     }
 
-    // ---- logs ----
+    // logs
     if (p === '/api/logs/stats' && req.method === 'GET') {
       const byStatus = new Map();
       for (const r of fixtures.logs) byStatus.set(r.status, (byStatus.get(r.status) || 0) + 1);

@@ -1,6 +1,6 @@
 // dns.js — Workers + Node compatible DNS message helpers (no node:buffer)
 
-// ---------- Minimal Buffer shim (Uint8Array + BE accessors) ----------
+// Minimal Buffer shim (Uint8Array + BE accessors)
 class Buf extends Uint8Array {
   // @ts-expect-error — Buf.from deliberately accepts more inputs than Uint8Array.from
   static from(x) {
@@ -173,7 +173,7 @@ const NULL_IP_TTL = 300;
 const NULL_IPV4 = new Buf(4); // 0.0.0.0
 const NULL_IPV6 = new Buf(16); // ::
 
-// ---- Synthesized answers (domain response routing, upstream probe) ----
+// Synthesized answers (domain response routing, upstream probe)
 
 /** DNS RR type numbers this worker can synthesize. */
 export const RR = Object.freeze({ A: 1, CNAME: 5, AAAA: 28 });
@@ -556,7 +556,7 @@ export function base64urlDecode(str) {
   }
 }
 
-// ---- CNAME uncloaking: walk the ANSWER chain ----
+// CNAME uncloaking: walk the ANSWER chain
 
 /** Read a possibly-compressed domain name at `off` (RFC 1035 4.1.4).
  * @param {Uint8Array} buf @param {number} off
