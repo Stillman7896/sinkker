@@ -1,6 +1,6 @@
 <script setup>
-import { computed } from 'vue';
-import { state, VIEWS, setRoute, initStore, signOut, pendingCount, boot, runOp } from './store.js';
+import { computed, ref, watch, onErrorCaptured } from 'vue';
+import { state, VIEWS, setRoute, initStore, signOut, pendingCount, boot, runOp, tabError, loadConfig } from './store.js';
 import { ApiError } from './api.js';
 import { themeMode, cycleTheme, THEME_LABEL, THEME_NEXT } from './theme.js';
 import { t, toggleLocale, langLabel } from './i18n.js';
@@ -38,6 +38,20 @@ const THEME_ICON = {
 };
 
 initStore();
+
+// Render failure boundary for the routed view: a bad response or an unexpected
+// shape in one tab is reported next to that tab instead of unmounting the app.
+const viewError = ref(null);
+onErrorCaptured((err) => {
+  viewError.value = (err && err.message) || String(err);
+  return false; // stop the error here — the shell keeps running
+});
+watch(() => state.route, () => { viewError.value = null; });
+
+/** Re-run the config loads this tab needs (they record their own failures). */
+async function retryTabData() {
+  await runOp('boot.data', { verb: 'Reload', ok: 'Data reloaded', fn: () => loadConfig() }).catch(() => {});
+}
 
 const ORIGIN = location.origin;
 
@@ -156,7 +170,17 @@ async function retryBoot() {
       <main class="flex-1 min-w-0 px-4 sm:px-6 md:pl-6 md:pr-8 py-6 pb-28 sm:pb-16">
         <Login v-if="state.phase !== 'ready' && state.phase !== 'boot'" />
         <template v-else-if="state.phase === 'ready'">
-          <component :is="page" :key="state.route" />
+          <div v-if="tabError" class="mb-4 panel border-block/40 bg-block/5 p-4 rise-in" role="alert">
+            <p class="text-[13px] font-medium text-block">{{ t('Some data could not be read') }}</p>
+            <p class="hint mt-1">{{ tabError }}</p>
+            <AppButton small class="mt-2.5" busy-key="boot.data" @click="retryTabData">{{ t('Try again') }}</AppButton>
+          </div>
+          <div v-if="viewError" class="panel border-block/40 bg-block/5 p-5 rise-in" role="alert">
+            <p class="text-[15px] font-medium">{{ t('This page hit a problem — the rest of the dashboard is fine') }}</p>
+            <p class="hint mt-1.5">{{ viewError }}</p>
+            <AppButton variant="solid" class="mt-4" @click="viewError = null">{{ t('Reload this page') }}</AppButton>
+          </div>
+          <component v-else :is="page" :key="state.route" />
         </template>
         <template v-else-if="state.phase === 'boot' && state.bootError">
           <div class="max-w-2xl mx-auto pt-6 rise-in">

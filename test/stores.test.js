@@ -317,7 +317,7 @@ test('SettingsStore: defaults, JSON load, partial update', async () => {
   const ss2 = new SettingsStore(kv);
   await ss2.refresh(true);
   assert.equal(ss2.get().idnBlock, true);
-  assert.equal(ss2.get().logRetentionDays, 30, 'default fills missing key');
+  assert.equal(ss2.get().logRetentionDays, 7, 'default fills missing key');
 });
 
 test('SettingsStore: cold read failure -> defaults; warm failure -> keep current', async () => {

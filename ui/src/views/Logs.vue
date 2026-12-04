@@ -16,11 +16,11 @@ const search = ref(state.logs.search);
 const status = ref(state.logs.status);
 const client = ref(state.logs.client);
 const limit = ref(state.logs.limit);
-let debounce = null;
+let applyTimer = null;
 
 const rows = computed(() => state.logs.rows);
 const total = computed(() => state.logs.total);
-const noD1 = computed(() => state.statsError === 'no_d1');
+const noD1 = computed(() => state.statsError === 'no_d1' || state.logs.error === 'no_d1');
 const activeFilter = computed(() => Boolean(state.logs.search || state.logs.status || state.logs.client));
 // Known tags from the stats call; entries newer than the last refresh still
 // show in the table and are clickable there.
@@ -37,28 +37,47 @@ function currentQuery() {
   };
 }
 
-// Search narrows as you type; status/limit changes react immediately.
-watch(search, (v) => {
-  clearTimeout(debounce);
-  debounce = setTimeout(async () => {
-    state.logs.search = v;
-    state.logs.offset = 0;
-    await runOp('logs.search', { verb: t('Search logs'), ok: t('Showing {n} matches').replace('{n}', total.value), fn: loadLogs }).catch(() => {});
-  }, 400);
-});
+// Every filter change is a D1 read, so a burst of changes (a reset, a select
+// then a clear) collapses into the single request this tick asks for.
+function queueApply(spec) {
+  clearTimeout(applyTimer);
+  applyTimer = setTimeout(() => runOp(spec.key, spec.op).catch(() => {}), 0);
+}
 
-watch(status, async (v) => {
-  state.logs.status = v;
+// Search runs on submit, not per keystroke.
+function submitSearch() {
+  state.logs.search = search.value.trim();
   state.logs.offset = 0;
-  await runOp('logs.filter', { verb: t('Apply status filter'), ok: t('Filtered to {n} rows').replace('{n}', total.value), fn: loadLogs }).catch(() => {});
-});
+  queueApply({
+    key: 'logs.search',
+    op: {
+      verb: t('Search logs'),
+      ok: () => t('Showing {n} matches').replace('{n}', state.logs.total.toLocaleString()),
+      fn: loadLogs,
+    },
+  });
+}
 
-watch(client, async (v) => {
-  state.logs.client = v;
+function applySelects() {
+  state.logs.status = status.value;
+  state.logs.client = client.value;
   state.logs.offset = 0;
-  const label = v === 'untagged' ? t('untagged clients') : t('client “{c}”').replace('{c}', v);
-  await runOp('logs.client', { verb: t('Apply client filter'), ok: t('Filtered to {n} rows').replace('{n}', label), fn: loadLogs }).catch(() => {});
-});
+  queueApply({
+    key: 'logs.filter',
+    op: { verb: t('Apply filters'), ok: () => t('Filtered to {n} rows').replace('{n}', state.logs.total.toLocaleString()), fn: loadLogs },
+  });
+}
+
+function resetFilters() {
+  search.value = '';
+  status.value = '';
+  client.value = '';
+  state.logs.search = ''; // the search field applies on submit, so clear it here
+  applySelects();
+}
+
+watch(status, applySelects);
+watch(client, applySelects);
 
 watch(limit, async (v) => {
   state.logs.limit = v;
@@ -67,10 +86,10 @@ watch(limit, async (v) => {
 });
 
 onMounted(() => loadLogs().catch(() => {}));
-onBeforeUnmount(() => clearTimeout(debounce));
+onBeforeUnmount(() => clearTimeout(applyTimer));
 
 async function refresh() {
-  await runOp('logs.refresh', { verb: t('Reload logs'), ok: t('{n} rows loaded').replace('{n}', total.value), fn: loadLogs }).catch(() => {});
+  await runOp('logs.refresh', { verb: t('Reload logs'), ok: () => t('{n} rows loaded').replace('{n}', state.logs.total.toLocaleString()), fn: loadLogs }).catch(() => {});
 }
 
 async function deleteFiltered() {
@@ -126,7 +145,10 @@ async function setRule(row, kind) {
 }
 
 async function page(dir) {
-  state.logs.offset = Math.max(0, state.logs.offset + dir * state.logs.limit);
+  const next = state.logs.offset + dir * state.logs.limit;
+  // hasMore is the server's limit+1 probe: it is exact even when the total is capped.
+  if (next < 0 || (dir > 0 && !state.logs.hasMore)) return;
+  state.logs.offset = next;
   await loadLogs().catch(() => {});
   document.getElementById('log-heading')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
@@ -151,7 +173,7 @@ function timeOf(ts) {
       <div>
         <h1 id="log-heading" class="text-[21px] font-semibold tracking-tight">{{ t('Logs') }}</h1>
         <p class="hint mt-1">
-          {{ total.toLocaleString() }} {{ total === 1 ? t('entry') : t('entries') }}
+          {{ total.toLocaleString() }}{{ state.logs.totalExact ? '' : '+' }} {{ total === 1 ? t('entry') : t('entries') }}
           <template v-if="activeFilter"> {{ t('matching this filter') }}</template>
         </p>
       </div>
@@ -170,13 +192,12 @@ function timeOf(ts) {
       </div>
     </div>
 
-    <!-- Filters -->
-    <div class="panel flex flex-wrap items-center gap-2.5 p-3">
+    <!-- Filters: the form's send action is what runs the search -->
+    <form class="panel flex flex-wrap items-center gap-2.5 p-3" @submit.prevent="submitSearch">
       <label class="flex-1 min-w-[180px]">
         <span class="sr-only">{{ t('Search domain') }}</span>
         <input
           v-model="search"
-          @input="search = $event.target.value"
           type="search" class="field w-full st" :placeholder="t('Search domain…')" spellcheck="false" />
       </label>
       <label class="flex items-center gap-2">
@@ -199,15 +220,16 @@ function timeOf(ts) {
           <option v-for="l in LIMITS" :key="l" :value="l">{{ l }}</option>
         </select>
       </label>
+      <AppButton type="submit" busy-key="logs.search">{{ t('Search') }}</AppButton>
       <button
         v-if="activeFilter"
         type="button"
         class="text-[13px] text-muted hover:text-ink underline underline-offset-2 ml-auto"
-        @click="search = '', status = '', client = ''"
+        @click="resetFilters"
       >
         {{ t('Reset filter') }}
       </button>
-    </div>
+    </form>
 
     <!-- No logging -->
     <div v-if="noD1" class="panel p-6 text-center">
@@ -217,6 +239,13 @@ function timeOf(ts) {
         Bind one and redeploy; the list then fills from the next query onwards.
       </p>
       <AppButton variant="solid" class="mt-4" @click="setRoute('settings')">{{ t('Open settings') }}</AppButton>
+    </div>
+
+    <!-- Load failed: this tab only — the rest of the dashboard keeps working -->
+    <div v-else-if="state.logs.error" class="panel border-block/40 bg-block/5 p-5 rise-in" role="alert">
+      <p class="text-[15px] font-medium">{{ t('The query log could not be loaded') }}</p>
+      <p class="hint mt-1.5 max-w-prose">{{ state.logs.error }}</p>
+      <AppButton variant="solid" class="mt-4" busy-key="logs.refresh" @click="refresh">{{ t('Try again') }}</AppButton>
     </div>
 
     <!-- Rows: a real table, labels stay visible, narrow screens scroll it -->
@@ -279,13 +308,13 @@ function timeOf(ts) {
         </p>
       </div>
 
-      <!-- Pager -->
-      <div v-if="total > rows.length" class="flex items-center gap-3 px-4 sm:px-5 py-3 border-t border-line">
+      <!-- Pager: hasMore is exact even when the reported total is capped -->
+      <div v-if="state.logs.hasMore || state.logs.offset > 0" class="flex items-center gap-3 px-4 sm:px-5 py-3 border-t border-line">
         <AppButton small :disabled="state.logs.offset === 0" @click="page(-1)">{{ t('Previous') }}</AppButton>
         <span class="st text-[12.5px] text-muted mx-auto">
           {{ logPages.page }} / {{ logPages.pages }}
         </span>
-        <AppButton small :disabled="state.logs.offset + state.logs.limit >= total" @click="page(1)">
+        <AppButton small :disabled="!state.logs.hasMore" @click="page(1)">
           {{ t('Next page') }}
         </AppButton>
       </div>

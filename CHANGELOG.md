@@ -7,6 +7,22 @@ versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **The log now fits the free plan's D1 budget.** The stats overview was five
+  queries over the whole table behind a 5-minute cache — up to tens of millions
+  of rows read per day at 100k log rows. It is now computed at most once every
+  4 hours and served from KV (the Overview's `Refresh` bypasses the cache, and
+  a stale payload is served when D1 is out of budget), the log list's `COUNT(*)`
+  is capped at 5,000 (`5,000+` in the header — paging itself is driven by the
+  query's own `limit + 1` probe, so no match becomes unreachable), and logs and
+  statistics load per tab instead of at boot. On the write side, an identical
+  verdict repeated inside a 30 s window is logged once and `logRetentionDays`
+  now defaults to 7 days instead of 30. The Logs search also runs on submit
+  rather than per keystroke.
+- **One broken API path no longer takes the dashboard with it.** Boot-time
+  config loads record their own failures per tab, log/stats failures surface in
+  their own view with a retry, and a render error is caught by a boundary that
+  swaps only the routed view out.
+
 - **Rebuilds cost zero KV writes when the source is unchanged.** The blocklist
   Durable Object, the cloaked-tracker list and the TIF build now fetch
   conditionally (`If-None-Match` from their published meta) and answer `304`

@@ -96,5 +96,5 @@ export const api = {
   logs: (query) => request('/api/logs', { query }),
   deleteLogs: (query) => request('/api/logs', { method: 'DELETE', query }),
   deleteLog: (id) => request(`/api/logs/${id}`, { method: 'DELETE' }),
-  logStats: () => request('/api/logs/stats'),
+  logStats: ({ fresh = false } = {}) => request('/api/logs/stats', { query: { fresh: fresh ? 1 : '' } }),
 };

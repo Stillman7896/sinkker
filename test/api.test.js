@@ -379,7 +379,7 @@ test('settings: GET defaults, POST patch incl. retention validation', async () =
   assert.equal(s0.rebindProtection, true);
   assert.equal(s0.idnBlock, false);
   assert.equal(s0.logPassed, true);
-  assert.equal(s0.logRetentionDays, 30);
+  assert.equal(s0.logRetentionDays, 7);
   assert.equal(s0.blockedResponse, 'nxdomain');
 
   const post = await call(ctx, env, '/api/settings', {
@@ -611,6 +611,48 @@ test('logs/stats: requires D1 (501 when missing)', async () => {
   assert.equal(res.status, 501);
 });
 
+test('logs/stats: KV cache absorbs repeats; fresh=1 forces a recompute', async () => {
+  const kv = new FakeKV();
+  const ctx = mkCtx(kv);
+  const real = statsD1();
+  let prepares = 0;
+  const counting = { prepare: (/** @type {string} */ sql) => { prepares++; return real.prepare(sql); } };
+  const env = { DASHBOARD_PASSWORD: PASSWORD, LOGS: counting, RULES: kv };
+  const cookie = cookieFrom(await call(ctx, env, '/api/session', {
+    method: 'POST', body: { password: PASSWORD },
+  }));
+
+  await call(ctx, env, '/api/logs/stats', { cookie });
+  const cold = prepares;
+  assert.equal(cold, 4, 'four aggregates on a cold cache');
+
+  await call(ctx, env, '/api/logs/stats', { cookie });
+  assert.equal(prepares, cold, 'warm call is served from KV without touching D1');
+
+  await call(ctx, env, '/api/logs/stats?fresh=1', { cookie });
+  assert.equal(prepares, cold + 4, 'manual refresh bypasses the cache');
+});
+
+test('logs/stats: D1 failure serves the stale cache, else 503 d1_error', async () => {
+  const kv = new FakeKV();
+  const ctx = mkCtx(kv);
+  const stale = { total: 7, byStatus: { rows: [{ status: 'deny', n: 7 }], total: 7 }, topBlocked: [], topClients: [], last24h: new Array(24).fill(0) };
+  kv.data.set('logs:stats:v1', JSON.stringify({ at: Date.now() - 3600_000, data: stale }));
+  const broken = { prepare: () => { throw new Error('d1 exhausted'); } };
+  const cookie = cookieFrom(await call(ctx, { DASHBOARD_PASSWORD: PASSWORD, LOGS: broken, RULES: kv }, '/api/session', {
+    method: 'POST', body: { password: PASSWORD },
+  }));
+
+  const staleRes = await call(ctx, { DASHBOARD_PASSWORD: PASSWORD, LOGS: broken, RULES: kv }, '/api/logs/stats', { cookie });
+  assert.equal(staleRes.status, 200, 'stale beats an error tab');
+  assert.equal((await staleRes.json()).total, 7);
+
+  const coldKv = new FakeKV();
+  const empty = await call(ctx, { DASHBOARD_PASSWORD: PASSWORD, LOGS: broken, RULES: coldKv }, '/api/logs/stats', { cookie });
+  assert.equal(empty.status, 503);
+  assert.equal((await empty.json()).code, 'd1_error');
+});
+
 // ---- logs list: client / untagged filters (D1) ----------------------------------
 
 // In-memory D1 for /api/logs: WHERE args are really applied, so the client
@@ -622,9 +664,11 @@ const LOG_ROWS = [
   { id: 4, domain: 'c.example', status: 'tld', filter: 'tld', ts: 2000, qtype: 1, client: 'laptop' },
 ];
 
-/** @returns {D1Like & {rows: Array<Record<string, any>>}} */
+/** @returns {D1Like & {rows: Array<Record<string, any>>, sqls: string[]}} */
 function logsD1() {
   const rows = LOG_ROWS.slice();
+  /** @type {string[]} */
+  const sqls = [];
   /** @param {string} sql @param {any[]} args @returns {[any[], number]} filtered rows + how many args the WHERE consumed */
   const conds = (sql, args) => {
     const m = /WHERE ([^]*?)(?=\s+ORDER BY|\s+GROUP BY|\s+LIMIT|$)/i.exec(sql);
@@ -676,7 +720,9 @@ function logsD1() {
     const offset = Number(args[used + 1] ?? 0);
     let results = [];
     let n = null;
-    if (/^SELECT COUNT\(\*\)/i.test(sql)) n = out.length;
+    // Bounded count: the caller binds a row cap after the WHERE args, so the
+    // count stops scanning at the cap instead of walking the whole table.
+    if (/^SELECT COUNT\(\*\)/i.test(sql)) n = Math.min(out.length, Number(args[used] ?? Infinity));
     else if (/GROUP BY status/i.test(sql)) {
       const tally = new Map();
       for (const r of out) tally.set(r.status, (tally.get(r.status) || 0) + 1);
@@ -711,11 +757,14 @@ function logsD1() {
   };
   return {
     rows,
+    /** every SQL handed to prepare(), for read-budget assertions */
+    sqls,
     async batch(stmts /** @type {D1Statement[]} */) {
       for (const st of stmts) await st.run();
       return [];
     },
     prepare(sql) {
+      sqls.push(sql);
       return {
         bind: (...a) => stmt(sql, a),
         all: () => stmt(sql, []).all(),
@@ -771,6 +820,58 @@ test('logs: delete filtered honours the client filter; stats tally clients', asy
 
   const stats = await (await call(ctx, env, '/api/logs/stats', { cookie })).json();
   assert.deepEqual(stats.topClients, [{ client: 'laptop', n: 2 }], 'untagged rows never appear in the tally');
+});
+
+test('logs list: bounded count, exact paging, every row reachable', async () => {
+  const kv = new FakeKV();
+  const ctx = mkCtx(kv);
+  const db = logsD1();
+  for (let i = 0; i < 5010; i++) {
+    db.rows.push({ id: 100 + i, domain: `bulk${i}.com`, status: 'none', filter: 'upstream', ts: 2000 + i, qtype: 1, client: null });
+  }
+  const env = { DASHBOARD_PASSWORD: PASSWORD, LOGS: db };
+  const cookie = cookieFrom(await call(ctx, env, '/api/session', {
+    method: 'POST', body: { password: PASSWORD },
+  }));
+
+  const first = await (await call(ctx, env, '/api/logs?limit=50', { cookie })).json();
+  assert.equal(first.total, 5000, 'reported total stops at the count cap');
+  assert.equal(first.totalExact, false);
+  assert.equal(first.logs.length, 50);
+  assert.equal(first.hasMore, true, 'rows past the reported total stay reachable');
+  assert.ok(db.sqls.some((s) => /FROM \(SELECT 1 FROM dns_logs/.test(s)),
+    'the count is a bounded subquery, not a full-table COUNT(*)');
+
+  let seen = 0;
+  let offset = 0;
+  let more = true;
+  while (more) {
+    const page = await (await call(ctx, env, `/api/logs?limit=500&offset=${offset}`, { cookie })).json();
+    seen += page.logs.length;
+    more = page.hasMore;
+    offset += page.logs.length;
+    assert.ok(seen <= db.rows.length + 500, 'paging terminates');
+  }
+  assert.equal(seen, db.rows.length, 'paging reaches every row despite the capped total');
+});
+
+test('logs list: small sets report an exact total and stop paging', async () => {
+  const kv = new FakeKV();
+  const ctx = mkCtx(kv);
+  const db = logsD1();
+  const env = { DASHBOARD_PASSWORD: PASSWORD, LOGS: db };
+  const cookie = cookieFrom(await call(ctx, env, '/api/session', {
+    method: 'POST', body: { password: PASSWORD },
+  }));
+
+  const page1 = await (await call(ctx, env, '/api/logs?limit=2', { cookie })).json();
+  assert.equal(page1.total, 4);
+  assert.equal(page1.totalExact, true, 'under the cap the total is exact');
+  assert.equal(page1.hasMore, true);
+
+  const page2 = await (await call(ctx, env, '/api/logs?limit=2&offset=2', { cookie })).json();
+  assert.equal(page2.logs.length, 2);
+  assert.equal(page2.hasMore, false, 'exact multiple of the page size ends pagination');
 });
 
 // ---- config backup: export / import --------------------------------------------

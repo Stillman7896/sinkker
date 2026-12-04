@@ -672,6 +672,34 @@ let logsReady = false;
 let logsMigrated = false;
 let logCount = 0;
 
+// Duplicate collapse window: clients (browsers, health checks) re-ask the same
+// name in bursts, and every row costs a write against the free plan's 100k/day
+// plus a row that later queries scan. The key carries the whole verdict, so a
+// name that flips between blocked and passed inside the window still logs both.
+const LOG_DEDUP_MS = 30_000;
+const LOG_DEDUP_MAX = 2000;
+/** @type {Map<string, number>} key -> epoch ms of the last insert */
+const loggedAt = new Map();
+
+/** True when an identical row was already written inside the window.
+ * @param {string} key @param {number} now */
+function recentlyLogged(key, now) {
+  const prev = loggedAt.get(key);
+  if (prev !== undefined && now - prev < LOG_DEDUP_MS) return true;
+  // Bound the map: an isolate can see unbounded distinct names. Stale entries
+  // are swept first; clearing wholesale beats growing without limit.
+  if (loggedAt.size >= LOG_DEDUP_MAX) {
+    for (const [k, t] of loggedAt) if (now - t >= LOG_DEDUP_MS) loggedAt.delete(k);
+    if (loggedAt.size >= LOG_DEDUP_MAX) loggedAt.clear();
+  }
+  return false;
+}
+
+/** Test hook: module-level dedup state outlives individual tests. */
+export function resetLogDedup() {
+  loggedAt.clear();
+}
+
 const LOGS_CREATE =
   'CREATE TABLE IF NOT EXISTS dns_logs (' +
   'id INTEGER PRIMARY KEY AUTOINCREMENT, ' +
@@ -694,6 +722,9 @@ const LOGS_CREATE =
  */
 async function logQuery(env, domain, status, filter, qtype, retentionDays, client) {
   if (!env.LOGS) return;
+  const now = Date.now();
+  const key = `${domain}\u0000${status}\u0000${filter}\u0000${qtype ?? ''}\u0000${client ?? ''}`;
+  if (recentlyLogged(key, now)) return; // no D1 I/O at all for a repeat
   try {
     if (!logsReady) {
       await env.LOGS.prepare(LOGS_CREATE).run();
@@ -714,8 +745,9 @@ async function logQuery(env, domain, status, filter, qtype, retentionDays, clien
     }
     await env.LOGS
       .prepare('INSERT INTO dns_logs (domain, status, filter, ts, qtype, client) VALUES (?, ?, ?, ?, ?, ?)')
-      .bind(domain, status, filter, Date.now(), qtype === null || qtype === undefined ? null : qtype, client)
+      .bind(domain, status, filter, now, qtype === null || qtype === undefined ? null : qtype, client)
       .run();
+    loggedAt.set(key, now);
 
     logCount++;
     // Configured retention: opportunistically prune rows past the cutoff.

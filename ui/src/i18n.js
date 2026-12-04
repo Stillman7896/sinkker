@@ -110,8 +110,7 @@ const ZH = {
 
   // logs
   'Search logs': '搜索日志', 'Showing {n} matches': '共 {n} 条匹配',
-  'Apply status filter': '应用状态筛选', 'Filtered to {n} rows': '已筛选出 {n} 行',
-  'Apply client filter': '应用客户端筛选', 'untagged clients': '未标记客户端', 'client “{c}”': '客户端 “{c}”',
+  'Apply filters': '应用筛选', 'Filtered to {n} rows': '已筛选出 {n} 行',
   'Reload logs': '重新加载日志', '{n} rows loaded': '已加载 {n} 行',
   'Delete filtered logs': '删除筛选结果', '{n} rows deleted': '已删除 {n} 行',
   'Clear all logs': '清空全部日志', 'Log cleared': '日志已清空',
@@ -120,7 +119,8 @@ const ZH = {
   'entry': '条记录', 'entries': '条记录', 'matching this filter': '匹配当前筛选',
   'Reload': '重新加载', 'Delete filtered': '删除筛选结果',
   'Clear all': '清空全部', 'Really clear the log?': '确定要清空日志吗？',
-  'Search domain': '搜索域名', 'Search domain…': '搜索域名…',
+  'Search domain': '搜索域名', 'Search domain…': '搜索域名…', 'Search': '搜索',
+  'The query log could not be loaded': '无法加载查询日志',
   'Status': '状态', 'any': '全部', 'Client': '客户端', 'any client': '全部客户端', 'untagged': '未标记',
   'Rows': '行数', 'Reset filter': '重置筛选',
   'The audit log is switched off': '审计日志已关闭', 'Open settings': '打开设置',
@@ -299,6 +299,11 @@ const ZH = {
 
   'CNAME uncloaking': 'CNAME 隐形追踪揭露',
   'Refuse answers whose CNAME chain lands on a known hidden tracker (AdGuard cname-trackers list). Can break sites that depend on embedded trackers.': '拒绝 CNAME 链最终落在已知隐藏追踪器上的应答（AdGuard cname-trackers 列表）。可能会导致依赖内嵌追踪器的网站无法正常工作。',
+  // tab-level failure isolation
+  'Some data could not be read': '部分数据读取失败',
+  'This page hit a problem — the rest of the dashboard is fine': '本页面出现问题 — 仪表盘其余部分正常',
+  'Reload this page': '重新加载本页',
+  'The statistics could not be read': '无法读取统计数据',
 
 };
 

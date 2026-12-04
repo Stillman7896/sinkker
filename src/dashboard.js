@@ -237,6 +237,50 @@ function ensureLogsFts(logs) {
   return logsFtsReady;
 }
 
+// Stats freshness: each compute scans the table four times, so at 100k rows
+// it is ~400k of the free plan's 5M rows-read/day on its own. 4 h bounds that
+// to ~2.4M/day worst case; a manual Refresh bypasses it (fresh=1) and a stale
+// payload is still served when D1 is out of budget.
+const STATS_TTL_S = 14400;
+const STATS_TTL_MS = STATS_TTL_S * 1000;
+
+// The list total is counted up to this many rows and reported as "N+" past it.
+const LOG_COUNT_CAP = 5000;
+
+/**
+ * The aggregates behind the Overview. `total` is summed from byStatus rather
+ * than a separate COUNT(*) — same number, one full-table scan saved.
+ * @param {D1Like} logs
+ * @returns {Promise<any>}
+ */
+async function statsPayload(logs) {
+  const [byStatus, topBlocked, topClients, last24h] = await Promise.all([
+    logs.prepare('SELECT status, COUNT(*) AS n FROM dns_logs GROUP BY status').all(),
+    logs.prepare(
+      "SELECT domain, COUNT(*) AS n FROM dns_logs " +
+      "WHERE status IN ('deny','blocklist','tld','keyword','regex','rebind','idn') " +
+      'GROUP BY domain ORDER BY n DESC LIMIT ?').bind(10).all(),
+    logs.prepare(
+      'SELECT client, COUNT(*) AS n FROM dns_logs ' +
+      'WHERE client IS NOT NULL GROUP BY client ORDER BY n DESC LIMIT ?').bind(10).all(),
+    logs.prepare(
+      'SELECT (ts / 3600000) % 24 AS hour, COUNT(*) AS n FROM dns_logs ' +
+      'WHERE ts >= ? GROUP BY hour ORDER BY hour')
+      .bind(Date.now() - 24 * 86400000).all(),
+  ]);
+  const buckets = new Array(24).fill(0);
+  for (const r of last24h.results) buckets[Number(r.hour)] = Number(r.n);
+  let total = 0;
+  for (const r of byStatus.results) total += Number(r.n);
+  return {
+    total,
+    byStatus: { rows: byStatus.results, total },
+    topBlocked: topBlocked.results,
+    topClients: topClients.results,
+    last24h: buckets,
+  };
+}
+
 /** Whitelist + validate a settings object into a patch, or { error }.
  * @param {Record<string, unknown>} source
  * @param {Record<string, unknown>} [current] stored settings, for cross-field checks
@@ -821,38 +865,28 @@ export async function handleApi(request, env, url, ctx) {
 
     // GET /api/logs/stats -> aggregate overview (status mix, top blocked, clients, volume)
     if (path === '/api/logs/stats' && request.method === 'GET') {
-      // The four GROUP BYs below are full scans; cache the payload in KV for
-      // 5 minutes so repeated dashboard loads do not each read the table.
-      if (env.RULES) {
-        const hit = await env.RULES.get('logs:stats:v1', 'json');
-        if (hit && Date.now() - hit.at < 5 * 60000) return json(hit.data);
+      // Each aggregate below scans the table; at 100k rows one compute is ~400k
+      // of the free plan's 5M rows-read/day, so the payload lives in KV for 4 h. A
+      // stale payload still beats an error tab when D1 is out of budget.
+      const fresh = url.searchParams.get('fresh') === '1';
+      /** @type {{at: number, data: any}|null} */
+      let hit = null;
+      if (env.RULES && !fresh) {
+        hit = await env.RULES.get('logs:stats:v1', 'json').catch(() => null);
+        if (hit && Date.now() - hit.at < STATS_TTL_MS) return json(hit.data);
       }
-      const [byStatus, topBlocked, topClients, last24h, total] = await Promise.all([
-        logs.prepare('SELECT status, COUNT(*) AS n FROM dns_logs GROUP BY status').all(),
-        logs.prepare(
-          "SELECT domain, COUNT(*) AS n FROM dns_logs " +
-          "WHERE status IN ('deny','blocklist','tld','keyword','regex','rebind','idn') " +
-          'GROUP BY domain ORDER BY n DESC LIMIT ?').bind(10).all(),
-        logs.prepare(
-          'SELECT client, COUNT(*) AS n FROM dns_logs ' +
-          'WHERE client IS NOT NULL GROUP BY client ORDER BY n DESC LIMIT ?').bind(10).all(),
-        logs.prepare(
-          'SELECT (ts / 3600000) % 24 AS hour, COUNT(*) AS n FROM dns_logs ' +
-          'WHERE ts >= ? GROUP BY hour ORDER BY hour')
-          .bind(Date.now() - 24 * 86400000).all(),
-        logs.prepare('SELECT COUNT(*) AS n FROM dns_logs').first(),
-      ]);
-      const buckets = new Array(24).fill(0);
-      for (const r of last24h.results) buckets[Number(r.hour)] = Number(r.n);
-      const payload = {
-        total: total.n,
-        byStatus: { rows: byStatus.results, total: total.n },
-        topBlocked: topBlocked.results,
-        topClients: topClients.results,
-        last24h: buckets,
-      };
+      let payload;
+      try {
+        payload = await statsPayload(logs);
+      } catch (e) {
+        if (hit) return json(hit.data);
+        console.error('[logs] stats failed:', e instanceof Error ? e.message : e);
+        return json({ error: 'log statistics unavailable', code: 'd1_error' }, { status: 503 });
+      }
       if (env.RULES) {
-        await env.RULES.put('logs:stats:v1', JSON.stringify({ at: Date.now(), data: payload }), { expirationTtl: 3600 });
+        await env.RULES
+          .put('logs:stats:v1', JSON.stringify({ at: Date.now(), data: payload }), { expirationTtl: STATS_TTL_S * 2 })
+          .catch(() => {});
       }
       return json(payload);
     }
@@ -889,20 +923,31 @@ export async function handleApi(request, env, url, ctx) {
         const limit = Math.min(parseInt(url.searchParams.get('limit') || '100', 10) || 100, 500);
         const offset = Math.max(parseInt(url.searchParams.get('offset') || '0', 10) || 0, 0);
 
-        const total = (await logs
-          .prepare('SELECT COUNT(*) AS n FROM dns_logs' + cond)
-          .bind(...args)
+        // Counting is capped: an unbounded COUNT(*) re-reads the whole table on
+        // every page turn, which is what blows the rows-read budget. Rows are
+        // never capped — hasMore comes from a limit+1 probe, so paging stays
+        // exact and every match remains reachable.
+        const counted = (await logs
+          .prepare('SELECT COUNT(*) AS n FROM (SELECT 1 FROM dns_logs' + cond + ' LIMIT ?)')
+          .bind(...args, LOG_COUNT_CAP + 1)
           .first()).n;
+        const totalExact = counted <= LOG_COUNT_CAP;
+        const total = totalExact ? counted : LOG_COUNT_CAP;
 
         const { results } = await logs
           .prepare('SELECT id, domain, status, filter, qtype, ts, client FROM dns_logs' + cond +
                    ' ORDER BY ts DESC LIMIT ? OFFSET ?')
-          .bind(...args, limit, offset)
+          .bind(...args, limit + 1, offset)
           .all();
+        const hasMore = results.length > limit;
 
-        return json({ logs: results, total });
+        return json({
+          logs: hasMore ? results.slice(0, limit) : results,
+          total,
+          totalExact,
+          hasMore,
+        });
       }
-
       // DELETE /api/logs?search=&status=&client=&untagged=&clear=1
       // -> delete matching (or all with clear=1)
       if (request.method === 'DELETE') {

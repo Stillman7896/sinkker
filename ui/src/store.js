@@ -31,8 +31,14 @@ export const state = reactive({
   upstreamPresets: [],
   // Subscribed blocklists: { subscriptions, total, totalExceptions, entryLimit, maxUrls }
   blocklist: null,
+  // Loader name -> failure text. Boot-time config loads are per-tab: one dead
+  // endpoint degrades its own tab instead of the whole dashboard.
+  tabErrors: {},
 
-  logs: { rows: [], total: 0, search: '', status: '', client: '', limit: 50, offset: 0 },
+  // `total` is capped by the server's count bound — totalExact=false means
+  // "at least this many"; hasMore comes from the server's limit+1 probe and is
+  // what drives paging, so a capped total never hides rows.
+  logs: { rows: [], total: 0, totalExact: true, hasMore: false, search: '', status: '', client: '', limit: 50, offset: 0, error: null },
   stats: null,
   statsError: null,
 
@@ -187,8 +193,9 @@ export async function boot() {
     state.upstream = config.upstream;
     state.fallback = config.fallback || null;
     state.upstreamPresets = config.upstreamPresets || [];
-    await Promise.all([loadRules(), loadRoutes(), loadLists(), loadBlocklists()]);
-    await Promise.all([loadLogs(), loadStats()]);
+    await loadConfig();
+    // Logs and stats are loaded by their own views: each is a heavy D1 read and
+    // neither is needed to open a non-traffic tab.
     state.phase = 'ready';
   } catch (e) {
     // Only the worker's own "no password set" 503 means unconfigured; a 503
@@ -245,9 +252,10 @@ export async function signOut() {
   state.fallback = null;
   state.upstreamPresets = [];
   state.blocklist = null;
+  state.tabErrors = {};
   state.stats = null;
   state.statsError = null;
-  state.logs = { rows: [], total: 0, search: '', status: '', client: '', limit: state.logs.limit, offset: 0 };
+  state.logs = { rows: [], total: 0, totalExact: true, hasMore: false, search: '', status: '', client: '', limit: state.logs.limit, offset: 0, error: null };
   dismissTimers.forEach((t) => clearTimeout(t));
   dismissTimers.clear();
   state.toasts = [];
@@ -276,28 +284,68 @@ export async function loadBlocklists() {
   state.blocklist = await api.blocklists();
 }
 
+const CONFIG_LOADS = { rules: loadRules, routes: loadRoutes, lists: loadLists, blocklists: loadBlocklists };
+
+/** Which config loaders a tab needs to render truthfully. */
+export const TAB_LOADS = {
+  overview: ['rules', 'routes', 'lists', 'blocklists'],
+  rules: ['rules'],
+  probe: [],
+  logs: [],
+  lists: ['lists', 'blocklists'],
+  settings: ['routes'],
+  backup: [],
+};
+
+/** Reload just the loaders this tab depends on; failures stay in `tabErrors`. */
+export async function loadConfig(keys = Object.keys(CONFIG_LOADS)) {
+  await Promise.all(keys.map(async (k) => {
+    try {
+      await CONFIG_LOADS[k]();
+      delete state.tabErrors[k];
+    } catch (e) {
+      state.tabErrors[k] = e.message || String(e);
+    }
+  }));
+}
+
+export const tabError = computed(() => {
+  const msgs = (TAB_LOADS[state.route] || []).map((k) => state.tabErrors[k]).filter(Boolean);
+  return msgs.length ? [...new Set(msgs)].join(' · ') : null;
+});
+
 export async function loadLogs() {
   const { search, status, client, limit, offset } = state.logs;
   // 'untagged' is a UI-only pick of the client select meaning `client IS NULL`.
-  const data = await api.logs({
-    search,
-    status,
-    client: client && client !== 'untagged' ? client : '',
-    untagged: client === 'untagged' ? 1 : '',
-    limit,
-    offset,
-  });
-  state.logs.rows = data.logs;
-  state.logs.total = data.total;
+  try {
+    const data = await api.logs({
+      search,
+      status,
+      client: client && client !== 'untagged' ? client : '',
+      untagged: client === 'untagged' ? 1 : '',
+      limit,
+      offset,
+    });
+    state.logs.rows = data.logs;
+    state.logs.total = data.total;
+    state.logs.totalExact = data.totalExact !== false;
+    state.logs.hasMore = Boolean(data.hasMore);
+    state.logs.error = null;
+  } catch (e) {
+    // Kept per-view: a failed page load must not blank the rest of the tabs.
+    state.logs.error = e.code === 'no_d1' ? 'no_d1' : (e.message || 'the worker did not answer.');
+    throw e;
+  }
 }
 
-export async function loadStats() {
+export async function loadStats(fresh = false) {
   state.statsError = null;
   try {
-    state.stats = await api.logStats();
+    state.stats = await api.logStats({ fresh });
   } catch (e) {
     if (e.code === 'no_d1') state.stats = null;
     state.statsError = e.code === 'no_d1' ? 'no_d1' : e.message;
+    throw e; // callers decide: a retry button, or a quiet mount
   }
 }
 
@@ -308,9 +356,11 @@ export const filteredRules = computed(() => {
 });
 
 export const logPages = computed(() => {
-  const { total, limit, offset } = state.logs;
+  const { total, limit, offset, totalExact } = state.logs;
   const pages = Math.max(1, Math.ceil(total / limit));
-  return { pages, page: Math.floor(offset / limit) + 1 };
+  // Past the count cap the server cannot know the real last page, so the
+  // number is shown as a floor and `+` rather than a wrong bound.
+  return { pages: totalExact ? String(pages) : `${pages}+`, page: Math.floor(offset / limit) + 1 };
 });
 
 export function initStore() {

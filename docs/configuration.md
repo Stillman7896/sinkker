@@ -78,7 +78,7 @@ and is shared across every colo.
 | `blocklistSocial` | `false` | `settings:main` |
 | `blocklistGambling` | `false` | `settings:main` |
 | `logPassed` | `true` | `settings:main` |
-| `logRetentionDays` | `30` | `settings:main` |
+| `logRetentionDays` | `7` | `settings:main` |
 | `upstreamPreset` | `''` (deploy var, else Quad9) | `settings:main` |
 | `upstreamUrl` | `''` | `settings:main` |
 | `upstreamRelay` | `''` | `settings:main` |
@@ -448,15 +448,34 @@ migration is needed. `schema.sql` is the same schema for operators who prefer to
 apply it up front.
 
 Set `logPassed: false` to store only blocked queries, `logRetentionDays: 0` to
-keep rows forever (default 30).
+keep rows forever (default 7 — the shorter window is also what keeps the table
+small enough for the reads below to stay cheap).
 
 ### D1 read budget (free plan: 5M rows read / day)
 
 Log searches never scan the whole table. Searches of 3+ characters run through
 a trigram FTS index (`dns_logs_fts`, substring semantics — reads only the
-matched rows); 1-2 character searches become an indexed prefix match. The
-stats overview is cached in KV for 5 minutes, so repeated dashboard loads do
-not each re-read the table.
+matched rows); 1-2 character searches become an indexed prefix match.
+
+The read-heavy parts of the dashboard are each bounded:
+
+- **Stats overview** — four aggregate queries over the log, computed at most
+  once per 4 hours and kept in KV. `Refresh` on the Overview explicitly asks
+  for a recompute (`/api/logs/stats?fresh=1`), and if D1 fails or is out of
+  budget the last cached payload is served instead of an error.
+- **Log list count** — capped at 5,000 rows, so the header reads `5,000+` when
+  there are more. Only the *reported* total is capped: `Next page` is driven by
+  the query's own `limit + 1` probe, so paging still walks every match.
+- **Per-tab loading** — logs and statistics are fetched when their tab is
+  opened rather than at boot, so opening the dashboard to change a setting
+  costs no log reads at all.
+- **Search on submit** — the Logs search runs on Enter/the Search button, not
+  per keystroke, and filter changes that arrive in one burst are coalesced into
+  a single request.
+
+Log *writes* are bounded too: an identical verdict (domain, status, filter,
+type and client) repeated inside a 30 s window on the same isolate is written
+once, so a burst of repeats from one client costs one row.
 
 The FTS index, its sync triggers and a one-time backfill of the newest 72
 hours are created lazily by the Worker on the first qualifying search (also in

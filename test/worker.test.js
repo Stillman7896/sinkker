@@ -3,7 +3,7 @@
 // mutations, class rejection, upstream forwarding, and answer-level rebinding.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import worker from '../src/worker.js';
+import worker, { resetLogDedup } from '../src/worker.js';
 import { MAX_SOURCE_BYTES } from '../src/blocklist.js';
 import { summariseAnswers } from '../src/dns.js';
 import { buildQuery, buildResponse, v4rdata, FakeKV } from './helpers.js';
@@ -120,6 +120,8 @@ class FakeD1 {
  * @returns {Env}
  */
 function mkEnv(overrides = {}) {
+  // Dedup state is module-level, so it must not leak between tests.
+  resetLogDedup();
   return {
     RULES: overrides.RULES ?? overrides.kv ?? null,
     LOGS: /** @type {D1Like|undefined} */ (overrides.d1),
@@ -483,6 +485,40 @@ test('logPassed=false: passed queries unlogged, blocked still logged', async () 
   assert.equal(d1.rows[0].status, 'blocklist');
 });
 
+// ---- log dedup -----------------------------------------------------------------
+
+test('log dedup: identical verdict collapses for 30s; a verdict flip and an expired window both log', async () => {
+  const kv = new FakeKV();
+  const d1 = new FakeD1();
+  const env = mkEnv({ kv, d1 });
+  globalThis.__answers = [{ type: 1, rdata: v4rdata('93.184.216.34') }];
+
+  await dohGet(env, buildQuery('flip.foo.com'));
+  assert.equal(d1.rows.length, 1);
+  await dohGet(env, buildQuery('flip.foo.com'));
+  assert.equal(d1.rows.length, 1, 'identical repeat inside the window is not re-written');
+
+  const cookie = await loginCookie(env);
+  const deny = await worker.fetch(new Request('https://worker.test/api/rules', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie },
+    body: JSON.stringify({ domain: 'flip.foo.com', kind: 'deny' }),
+  }), env);
+  assert.equal(deny.status, 200);
+  const blocked = await dohGet(env, buildQuery('flip.foo.com'));
+  assert.equal(rcode(new Uint8Array(await blocked.arrayBuffer())), 3, 'now blocked');
+  assert.deepEqual(d1.rows.map((r) => r.status), ['none', 'deny'], 'a changed verdict is a different key');
+
+  const realNow = Date.now;
+  Date.now = () => realNow() + 31_000;
+  try {
+    await dohGet(env, buildQuery('flip.foo.com')); // deny again, window elapsed
+  } finally {
+    Date.now = realNow;
+  }
+  assert.equal(d1.rows.length, 3, 'window elapsed -> written again');
+});
+
 // ---- client tagging ------------------------------------------------------------
 
 test('client tag via ?tag= lands in the log row; untagged queries stay null', async () => {
@@ -565,9 +601,10 @@ test('answer cache: repeat query skips upstream and gets its own transaction ID'
     assert.equal((secondBody[0] << 8) | secondBody[1], 0x2222, 'client transaction ID rewritten');
     assert.equal(ancount(secondBody), 1, 'answer intact');
 
-    // audit log still records both queries (filters run on hits too)
-    assert.equal(d1.rows.length, 2, 'cache hit logged exactly like a miss');
-    assert.deepEqual(d1.rows.map((r) => r.domain), ['cached.foo.com', 'cached.foo.com']);
+    // audit: the repeat is an identical verdict inside the 30s dedup window,
+    // so the cache hit adds no second row
+    assert.equal(d1.rows.length, 1, 'identical repeat collapsed by dedup');
+    assert.deepEqual(d1.rows.map((r) => r.domain), ['cached.foo.com']);
   } finally {
     globalThis.fetch = savedFetch;
   }

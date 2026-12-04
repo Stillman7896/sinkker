@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref } from 'vue';
+import { computed, ref, onMounted } from 'vue';
 import { state, runOp, loadStats, setRoute } from '../store.js';
 import { t } from '../i18n.js';
 import { BLOCKLIST_ENTRY_LIMIT } from '../validate.js';
@@ -127,8 +127,11 @@ async function testConnection() {
 }
 
 async function refresh() {
-  await runOp('overview.refresh', { verb: t('Refresh overview'), ok: t('Overview up to date'), fn: loadStats });
+  // fresh=1 bypasses the KV cache — this button is the one that pays for it.
+  await runOp('overview.refresh', { verb: t('Refresh overview'), ok: t('Overview up to date'), fn: () => loadStats(true) }).catch(() => {});
 }
+
+onMounted(() => loadStats().catch(() => {}));
 </script>
 
 <template>
@@ -272,7 +275,7 @@ async function refresh() {
         Create a D1 database, reference it in <span class="st">wrangler.toml</span>, and redeploy:
         counts below start filling in on the next query.
       </p>
-      <AppButton variant="solid" class="mt-4" busy-key="overview.recheck" @click="runOp('overview.recheck', { verb: t('Check logging again'), ok: t('Logging available'), fn: loadStats }).catch(() => {})">
+      <AppButton variant="solid" class="mt-4" busy-key="overview.recheck" @click="runOp('overview.recheck', { verb: t('Check logging again'), ok: t('Logging available'), fn: () => loadStats(true) }).catch(() => {})">
         {{ t('Check again') }}
       </AppButton>
     </div>
@@ -403,6 +406,12 @@ async function refresh() {
         <button type="button" class="text-ink underline underline-offset-2" @click="setRoute('rules')">{{ t('manage them') }}</button>.
       </p>
     </template>
+
+    <div v-else-if="state.statsError" class="panel border-block/40 bg-block/5 p-5 rise-in" role="alert">
+      <p class="text-[15px] font-medium">{{ t('The statistics could not be read') }}</p>
+      <p class="hint mt-1.5 max-w-prose">{{ state.statsError }}</p>
+      <AppButton variant="solid" class="mt-4" busy-key="overview.refresh" @click="refresh">{{ t('Try again') }}</AppButton>
+    </div>
 
     <div v-else class="panel p-6 text-center text-muted text-[13px]">
       <span class="block w-5 h-5 mx-auto rounded-full border-2 border-beacon border-t-transparent spin" aria-hidden="true" />

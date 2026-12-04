@@ -41,7 +41,7 @@ const fixtures = {
     keywordBlock: true,
     regexBlock: true,
     logPassed: true,
-    logRetentionDays: 30,
+    logRetentionDays: 7,
     upstreamPreset: 'cloudflare',
     upstreamUrl: '',
     upstreamRelay: '',
