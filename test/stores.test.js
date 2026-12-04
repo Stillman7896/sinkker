@@ -47,6 +47,82 @@ test('RuleStore: match walks parents; allow wins over specific deny', async () =
   assert.deepEqual(rs.match('example.com.'), { kind: 'allow', at: 'example.com' });
 });
 
+test('RuleStore: a temporary allow wins while it runs and carries its deadline', async () => {
+  const kv = new FakeKV();
+  const rs = new RuleStore(kv);
+  await rs.put('ads.example.com', 'deny');
+  const before = Date.now();
+  const { domain, expiresAt } = await rs.putTemp('ads.example.com', 15);
+  assert.equal(domain, 'ads.example.com');
+  assert.ok(expiresAt >= before + 15 * 60_000 && expiresAt <= Date.now() + 15 * 60_000, 'deadline = now + 15 min');
+
+  assert.deepEqual(rs.match('ads.example.com'), { kind: 'allow', at: 'ads.example.com' },
+    'temporary allow outranks the permanent deny');
+  assert.deepEqual(rs.match('sub.ads.example.com'), { kind: 'allow', at: 'ads.example.com' },
+    'the subdomain walk applies to temporary allows too');
+  assert.equal(rs.lookup('other.test'), null);
+
+  assert.ok(String(kv.data.get(RULES_KEY)).split('\n').includes(`temp\tads.example.com\t${expiresAt}`),
+    'one blob, third column');
+  assert.deepEqual(await rs.list(), [{ domain: 'ads.example.com', kind: 'deny' }],
+    'list() stays clean — backups keep no ephemeral rules');
+  assert.deepEqual(await rs.listTemporary(), [{ domain: 'ads.example.com', kind: 'allow', expiresAt }]);
+});
+
+test('RuleStore: putTemp validates its inputs', async () => {
+  const rs = new RuleStore(new FakeKV());
+  await assert.rejects(() => rs.putTemp('nodots', 15), /domain/);
+  for (const minutes of [0, -5, 2.5, 10081]) {
+    await assert.rejects(() => rs.putTemp('ok.example.com', minutes), /minutes/);
+  }
+  await assert.rejects(() => rs.putTemp('ok.example.com', /** @type {any} */ ('15')), /minutes/);
+});
+
+test('RuleStore: an expired temporary allow never matches and is purged on the next load', async () => {
+  const kv = new FakeKV({
+    'rules:data': `allow\tkeep.example.org\ntemp\tgone.example.org\t${Date.now() - 1}\ntemp\tsoon.example.org\t${Date.now() + 60_000}`,
+  });
+  const rs = new RuleStore(kv);
+  await rs.refresh(true);
+
+  assert.equal(rs.match('gone.example.org'), null, 'past its deadline: no verdict');
+  assert.deepEqual(rs.match('keep.example.org'), { kind: 'allow', at: 'keep.example.org' },
+    'permanent rules are untouched by the purge');
+  assert.deepEqual((await rs.listTemporary()).map((r) => r.domain), ['soon.example.org']);
+
+  const stored = kv.data.get(RULES_KEY) || '';
+  assert.ok(!stored.includes('gone.example.org'), 'the load rewrote the blob without it');
+  assert.ok(stored.includes('temp\tsoon.example.org\t'), 'the live one survived the purge');
+});
+
+test('RuleStore: a temporary allow dies at the deadline without any reload', async () => {
+  const kv = new FakeKV();
+  const rs = new RuleStore(kv);
+  const { domain, expiresAt } = await rs.putTemp('flip.example.net', 15);
+  assert.equal(rs.lookup('flip.example.net'), 'allow');
+
+  rs.temp.set(domain, Date.now() - 1); // the clock passes the deadline
+  assert.equal(rs.match('flip.example.net'), null, 'match checks the clock, not a stale map');
+  assert.deepEqual(await rs.listTemporary(), [], 'and it is gone from the listing too');
+  assert.ok(expiresAt > Date.now(), 'it was live a moment ago');
+});
+
+test('RuleStore: delete removes a temporary allow; a full replace drops them all', async () => {
+  const kv = new FakeKV();
+  const rs = new RuleStore(kv);
+  await rs.putTemp('a.example.com', 15);
+  await rs.putTemp('b.example.com', 30);
+
+  assert.equal(await rs.delete('a.example.com'), true, 'temporary rows delete like any other');
+  assert.equal(await rs.delete('never.example.com'), false);
+  assert.deepEqual((await rs.listTemporary()).map((r) => r.domain), ['b.example.com']);
+
+  await rs.replaceAll([{ domain: 'c.example.com', kind: 'deny' }]);
+  assert.deepEqual(await rs.listTemporary(), [], 'a replace owns every custom rule, temp ones too');
+  assert.ok(!String(kv.data.get(RULES_KEY)).includes('temp\t'), 'no temporary line left in the blob');
+  assert.deepEqual(await rs.list(), [{ domain: 'c.example.com', kind: 'deny' }]);
+});
+
 test('RuleStore: putBulk applies a whole batch in 1 read + 2 writes', async () => {
   const kv = new FakeKV();
   const rs = new RuleStore(kv);

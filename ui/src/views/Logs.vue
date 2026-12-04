@@ -11,6 +11,8 @@ import { t } from '../i18n.js';
 
 const STATUSES = ['', 'allow', 'deny', 'blocklist', 'tld', 'keyword', 'regex', 'rebind', 'idn', 'none', 'cloaked'];
 const LIMITS = [25, 50, 100, 250];
+// The quick-action allow is time-boxed: the rule throws out itself at the deadline.
+const TEMP_ALLOW_MINUTES = 15;
 
 const search = ref(state.logs.search);
 const status = ref(state.logs.status);
@@ -138,6 +140,23 @@ async function setRule(row, kind) {
     },
     fn: async () => {
       const r = await api.addRule(row.domain, kind);
+      await loadRules();
+      return r;
+    },
+  }).catch(() => {});
+}
+
+/** The same, but the rule discards itself after TEMP_ALLOW_MINUTES. */
+async function allowForAWhile(row) {
+  await runOp(`logs.temp:${row.domain}`, {
+    verb: t('Allow for 15 minutes'),
+    ok: `${row.domain} ${t('allowed for {n} min').replace('{n}', TEMP_ALLOW_MINUTES)}`,
+    undo: async () => {
+      await api.deleteRule(row.domain);
+      await loadRules();
+    },
+    fn: async () => {
+      const r = await api.addRule(row.domain, 'allow', TEMP_ALLOW_MINUTES);
       await loadRules();
       return r;
     },
@@ -290,8 +309,10 @@ function timeOf(ts) {
               <td class="px-4 sm:px-5 py-3 text-right whitespace-nowrap">
                 <RowMenu
                   :label="t('Quick actions for {d}').replace('{d}', r.domain)"
-                  :keys="[`logs.allow:${r.domain}`, `logs.block:${r.domain}`, `logs.del:${r.id}`]"
+                  :keys="[`logs.allow:${r.domain}`, `logs.temp:${r.domain}`, `logs.block:${r.domain}`, `logs.del:${r.id}`]"
+                  :temp-label="t('Allow for 15 minutes')"
                   @allow="setRule(r, 'allow')"
+                  @temp="allowForAWhile(r)"
                   @block="setRule(r, 'deny')"
                   @remove="removeRow(r)"
                 />

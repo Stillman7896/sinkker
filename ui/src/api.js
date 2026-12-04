@@ -53,7 +53,10 @@ export const api = {
 
   // custom rules
   rules: () => request('/api/rules'),
-  addRule: (domain, kind) => request('/api/rules', { method: 'POST', body: { domain, kind } }),
+  addRule: (domain, kind, minutes) => request('/api/rules', {
+    method: 'POST',
+    body: minutes ? { domain, kind, minutes } : { domain, kind },
+  }),
   deleteRule: (domain) => request('/api/rules', { method: 'DELETE', query: { domain } }),
   bulkRules: (kind, domains) => request('/api/rules/bulk', { method: 'POST', body: { kind, domains } }),
 

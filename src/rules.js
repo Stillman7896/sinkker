@@ -2,6 +2,8 @@
 //
 // Storage layout (see lists.js for the rationale):
 //   "rules:data"   -> newline-separated "kind<TAB>domain"   (the rules)
+//                    a temporary allow carries its deadline too:
+//                    "temp<TAB>domain<TAB>expiresAt-ms"
 //   "data:version" -> timestamp bumped on any list write     (shared cache key)
 //
 // Legacy layout (one key per rule, no longer used for reads):
@@ -16,19 +18,37 @@ import { toAscii } from './idn.js';
 
 export const RULES_KEY = 'rules:data';
 export const LEGACY_RULE_PREFIX = 'rule:';
+/** Longest temporary allow a caller may ask for: 7 days, in minutes. */
+export const MAX_TEMP_MINUTES = 10_080;
 const CACHE_TTL_MS = 30_000;
 
-/** @param {string} raw @returns {Map<string, 'allow'|'deny'>} */
-function parseRules(raw) {
-  const map = new Map();
+/**
+ * One blob line is `kind\tdomain`; a temporary allow adds a third column:
+ * `temp\tdomain\t<expiresAt>`. A temp line already past `expiresAt` counts as
+ * dropped so the caller can purge it from the blob.
+ * @param {string} raw @param {number} [now]
+ * @returns {{rules: Map<string, 'allow'|'deny'>, temp: Map<string, number>, dropped: number}}
+ */
+function parseRules(raw, now = Date.now()) {
+  const rules = new Map();
+  /** @type {Map<string, number>} domain -> expiresAt (ms since epoch) */
+  const temp = new Map();
+  let dropped = 0;
   for (const line of raw.split('\n')) {
     const i = line.indexOf('\t');
     if (i === -1) continue;
     const kind = line.slice(0, i);
-    const domain = line.slice(i + 1);
-    if ((kind === 'allow' || kind === 'deny') && domain)   map.set(domain, kind);
+    const rest = line.slice(i + 1);
+    if ((kind === 'allow' || kind === 'deny') && rest) { rules.set(rest, kind); continue; }
+    if (kind === 'temp') {
+      const j = rest.indexOf('\t');
+      const domain = j === -1 ? '' : rest.slice(0, j);
+      const expiresAt = j === -1 ? NaN : Number(rest.slice(j + 1));
+      if (domain && Number.isFinite(expiresAt) && expiresAt > now) temp.set(domain, expiresAt);
+      else dropped++;
+    }
   }
-  return map;
+  return { rules, temp, dropped };
 }
 
 export class RuleStore {
@@ -38,6 +58,8 @@ export class RuleStore {
     this.kv = kv;
     /** @type {Map<string, 'allow'|'deny'>} */
     this.rules = new Map(); // domain -> 'allow' | 'deny'
+    /** @type {Map<string, number>} temporary allows: domain -> expiresAt (ms) */
+    this.temp = new Map();
     /** @type {string|null} */
     this.version = null;
     this.loaded = false;
@@ -53,6 +75,7 @@ export class RuleStore {
   bind(kv) {
     this.kv = kv;
     this.rules = new Map();
+    this.temp = new Map();
     this.version = null;
     this.loaded = false;
     this.cachedAt = 0;
@@ -91,6 +114,7 @@ export class RuleStore {
       return;
     }
 
+    let dropped = 0;
     if (raw === null || raw === undefined) {
       // Read succeeded and the key is genuinely absent -> maybe legacy layout.
       const migrated = await this.migrateLegacy();
@@ -99,12 +123,22 @@ export class RuleStore {
         return;
       }
     } else {
-      this.rules = parseRules(raw);
+      const parsed = parseRules(raw);
+      this.rules = parsed.rules;
+      this.temp = parsed.temp;
+      dropped = parsed.dropped;
     }
 
     this.version = version; // only after a successful load
     this.loaded = true;
     this.cachedAt = Date.now();
+
+    // Expired temporary allows are already inert (match/list check the clock);
+    // this write is what actually throws them away. Converges in one write:
+    // the version bump tells every other isolate to re-read a clean blob.
+    if (dropped) {
+      try { await this.save(); } catch { /* the next successful load retries */ }
+    }
   }
 
   /**
@@ -140,6 +174,7 @@ export class RuleStore {
     if (!scanOk) return null;
 
     this.rules = map;
+    this.temp = new Map();
     // Scan succeeded, so an empty result really means "fresh install".
     // Persist so the scan never runs again.
     try { await this.save(); } catch { /* next refresh retries */ }
@@ -154,14 +189,21 @@ export class RuleStore {
   /** @param {string} domain @returns {{kind:'allow'|'deny', at:string}|null} */
   match(domain) {
     const map = this.rules;
-    if (map.size === 0) return null;
+    if (map.size === 0 && this.temp.size === 0) return null;
 
     let d = domain;
     if (d.charCodeAt(d.length - 1) === 46) d = d.slice(0, -1);
+    const now = Date.now();
+    /** A live temporary allow wins outright; one past its deadline is gone. */
+    const live = (/** @type {string} */ name) => {
+      const exp = this.temp.get(name);
+      return exp !== undefined && exp > now;
+    };
 
     /** @type {{kind:'allow'|'deny', at:string}|null} */
     let denyHit = null;
     for (;;) {
+      if (live(d)) return { kind: 'allow', at: d };
       const hit = map.get(d);
       if (hit === 'allow') return { kind: 'allow', at: d };
       if (hit === 'deny' && denyHit === null) denyHit = { kind: 'deny', at: d };
@@ -170,6 +212,7 @@ export class RuleStore {
       if (dot === -1) break;
       d = d.slice(dot + 1);
       if (d.indexOf('.') === -1) {
+        if (live(d)) return { kind: 'allow', at: d };
         const last = map.get(d);
         if (last === 'allow') return { kind: 'allow', at: d };
         if (last === 'deny' && denyHit === null) denyHit = { kind: 'deny', at: d };
@@ -195,6 +238,24 @@ export class RuleStore {
     await this.refresh(true);
     this.rules.set(d, kind);
     await this.save();
+  }
+
+  /**
+   * A temporary allow: wins exactly like an allow rule (subdomain walk and all)
+   * until `expiresAt`, then stops matching on its own — no write at expiry, the
+   * blob line is purged by the next load or save that touches it.
+   * @param {string} domain @param {number} minutes 1..MAX_TEMP_MINUTES
+   * @returns {Promise<{domain: string, expiresAt: number}>}
+   */
+  async putTemp(domain, minutes) {
+    const d = normalizeDomain(domain);
+    if (!d) throw new Error('invalid domain');
+    if (!Number.isInteger(minutes) || minutes < 1 || minutes > MAX_TEMP_MINUTES) throw new Error('invalid minutes');
+    await this.refresh(true);
+    const expiresAt = Date.now() + minutes * 60_000;
+    this.temp.set(d, expiresAt);
+    await this.save();
+    return { domain: d, expiresAt };
   }
 
   /**
@@ -230,6 +291,7 @@ export class RuleStore {
     }
     await this.refresh(true);
     this.rules = map;
+    this.temp = new Map(); // a full replace owns every custom rule, temp ones too
     await this.save();
     return map.size;
   }
@@ -239,7 +301,9 @@ export class RuleStore {
     const d = normalizeDomain(domain);
     if (!d) return false;
     await this.refresh(true);
-    if (!this.rules.delete(d)) return false;
+    const gone = this.rules.delete(d);
+    const goneTemp = this.temp.delete(d);
+    if (!gone && !goneTemp) return false;
     await this.save();
     return true;
   }
@@ -252,9 +316,31 @@ export class RuleStore {
     return out;
   }
 
+  /**
+   * Live temporary allows, sorted like list(). One past its deadline stops
+   * existing here (and in match) at that moment; the blob line follows on the
+   * next load-with-purge or any write.
+   * @returns {Promise<Array<{domain:string, kind:'allow', expiresAt:number}>>}
+   */
+  async listTemporary() {
+    const now = Date.now();
+    /** @type {Array<{domain:string, kind:'allow', expiresAt:number}>} */
+    const out = [];
+    for (const [domain, expiresAt] of this.temp) {
+      if (expiresAt > now) out.push({ domain, kind: 'allow', expiresAt });
+    }
+    out.sort((a, b) => a.domain.localeCompare(b.domain));
+    return out;
+  }
+
   async save() {
     const lines = [];
+    const now = Date.now();
     for (const [domain, kind] of this.rules) lines.push(kind + '\t' + domain);
+    for (const [domain, expiresAt] of this.temp) {
+      if (expiresAt <= now) { this.temp.delete(domain); continue; } // purge with the write
+      lines.push('temp\t' + domain + '\t' + expiresAt);
+    }
     await this.kv.put(RULES_KEY, lines.join('\n'));
     const v = String(Date.now());
     await this.kv.put(DATA_VERSION_KEY, v);

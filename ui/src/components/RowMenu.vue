@@ -1,6 +1,7 @@
 <script setup>
 import { ref, computed, onBeforeUnmount, nextTick } from 'vue';
 import { state } from '../store.js';
+import { t } from '../i18n.js';
 
 // Row-level quick actions behind one button, so a table row stays one line
 // tall on narrow screens. The menu is teleported to the body: a table cell
@@ -10,8 +11,10 @@ import { state } from '../store.js';
 const props = defineProps({
   label: { type: String, required: true },
   keys: { type: Array, default: () => [] },
+  /** Label of the time-boxed allow item; empty string hides it. */
+  tempLabel: { type: String, default: '' },
 });
-const emit = defineEmits(['allow', 'block', 'remove']);
+const emit = defineEmits(['allow', 'temp', 'block', 'remove']);
 
 const open = ref(false);
 const armed = ref(false);
@@ -99,14 +102,17 @@ onBeforeUnmount(close);
         :style="{ top: pos.top + 'px', right: pos.right + 'px' }"
       >
         <li role="none">
-          <button role="menuitem" type="button" class="menu-item" @click="pick('allow')">Allow</button>
+          <button role="menuitem" type="button" class="menu-item" @click="pick('allow')">{{ t('Allow') }}</button>
+        </li>
+        <li v-if="tempLabel" role="none">
+          <button role="menuitem" type="button" class="menu-item" @click="pick('temp')">{{ tempLabel }}</button>
         </li>
         <li role="none">
-          <button role="menuitem" type="button" class="menu-item" @click="pick('block')">Block</button>
+          <button role="menuitem" type="button" class="menu-item" @click="pick('block')">{{ t('Block') }}</button>
         </li>
         <li role="none">
           <button role="menuitem" type="button" class="menu-item text-block" @click="pick('remove')">
-            {{ armed ? 'Delete row?' : 'Remove' }}
+            {{ armed ? t('Delete row?') : t('Remove') }}
           </button>
         </li>
       </ul>

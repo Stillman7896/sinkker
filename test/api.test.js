@@ -143,6 +143,72 @@ test('rules: add/get/delete with validation', async () => {
   assert.deepEqual((await listed2.json()).rules, []);
 });
 
+test('rules: a temporary allow lists its deadline and discards itself at expiry', async () => {
+  const kv = new FakeKV();
+  const ctx = mkCtx(kv);
+  const env = { DASHBOARD_PASSWORD: PASSWORD };
+  const cookie = cookieFrom(await call(ctx, env, '/api/session', { method: 'POST', body: { password: PASSWORD } }));
+
+  const added = await call(ctx, env, '/api/rules', {
+    method: 'POST', cookie, body: { domain: 'Temp.Example.COM', kind: 'allow', minutes: 15 },
+  });
+  assert.equal(added.status, 200);
+  const body = await added.json();
+  assert.equal(body.domain, 'temp.example.com', 'normalized like any other rule');
+  assert.equal(body.kind, 'allow');
+  assert.ok(Math.abs(body.expiresAt - (Date.now() + 15 * 60_000)) < 5_000, 'deadline = now + 15 min');
+
+  const listed = await call(ctx, env, '/api/rules', { cookie });
+  assert.deepEqual((await listed.json()).rules, [
+    { domain: 'temp.example.com', kind: 'allow', src: 'custom', expiresAt: body.expiresAt },
+  ]);
+  assert.equal(kv.data.get('rules:data'), `temp\ttemp.example.com\t${body.expiresAt}`, 'one blob, third column');
+
+  const del = await call(ctx, env, '/api/rules?domain=temp.example.com', { method: 'DELETE', cookie });
+  assert.equal((await del.json()).existed, true, 'temporary rows delete through the same endpoint');
+  const listed2 = await call(ctx, env, '/api/rules', { cookie });
+  assert.deepEqual((await listed2.json()).rules, []);
+});
+
+test('rules: temporary minutes are validated before anything is written', async () => {
+  const kv = new FakeKV();
+  const ctx = mkCtx(kv);
+  const env = { DASHBOARD_PASSWORD: PASSWORD };
+  const cookie = cookieFrom(await call(ctx, env, '/api/session', { method: 'POST', body: { password: PASSWORD } }));
+  /** @param {Record<string, unknown>} body */
+  const post = (body) => call(ctx, env, '/api/rules', { method: 'POST', cookie, body });
+
+  const deny = await post({ domain: 'ok.example.com', kind: 'deny', minutes: 15 });
+  assert.equal(deny.status, 400, 'only an allow may be temporary');
+  assert.match((await deny.json()).error, /temporary/);
+
+  for (const minutes of [0, 10081, 2.5, '15']) {
+    const res = await post({ domain: 'ok.example.com', kind: 'allow', minutes });
+    assert.equal(res.status, 400, `minutes ${JSON.stringify(minutes)} refused`);
+    assert.match((await res.json()).error, /minutes/);
+  }
+  assert.equal(kv.data.get('rules:data'), undefined, 'a refused body writes nothing');
+
+  const plain = await post({ domain: 'ok.example.com', kind: 'deny' });
+  assert.equal(plain.status, 200, 'the same POST without minutes stays a permanent rule');
+  assert.equal((await plain.json()).expiresAt, undefined);
+});
+
+test('rules: an expired temporary allow never reaches the dashboard list', async () => {
+  const kv = new FakeKV({
+    'rules:data': `allow\tkeep.example.org\ntemp\tgone.example.org\t${Date.now() - 60_000}`,
+  });
+  const ctx = mkCtx(kv);
+  const env = { DASHBOARD_PASSWORD: PASSWORD };
+  const cookie = cookieFrom(await call(ctx, env, '/api/session', { method: 'POST', body: { password: PASSWORD } }));
+
+  const listed = await call(ctx, env, '/api/rules', { cookie });
+  assert.deepEqual((await listed.json()).rules, [
+    { domain: 'keep.example.org', kind: 'allow', src: 'custom' },
+  ]);
+  assert.ok(!String(kv.data.get('rules:data')).includes('gone.example.org'), 'the load purged the dead line');
+});
+
 test('rules: blocklist @@ exceptions surface as read-only allow rows', async () => {
   const kv = new FakeKV();
   const ctx = mkCtx(kv);

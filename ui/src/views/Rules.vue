@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed } from 'vue';
+import { ref, computed, onMounted, onBeforeUnmount } from 'vue';
 import { state, runOp, loadRules, filteredRules } from '../store.js';
 import { api } from '../api.js';
 import AppButton from '../components/AppButton.vue';
@@ -16,9 +16,20 @@ const bulkKind = ref('deny');
 const bulkText = ref('');
 const showBulk = ref(false);
 
+// Temporary allow inputs; `now` ticks so countdowns stay honest and a lapsed
+// row vanishes from the table without waiting for the next load.
+const tempDomain = ref('');
+const tempMinutes = ref(15);
+const MAX_TEMP_MINUTES = 10080;
+const now = ref(Date.now());
+let nowTimer = null;
+onMounted(() => { nowTimer = setInterval(() => { now.value = Date.now(); }, 30_000); });
+onBeforeUnmount(() => clearInterval(nowTimer));
+
 // One segmented view per verdict; the text filter narrows within the view.
 const visibleRules = computed(() =>
-  view.value === 'all' ? filteredRules.value : filteredRules.value.filter((r) => r.kind === view.value),
+  (view.value === 'all' ? filteredRules.value : filteredRules.value.filter((r) => r.kind === view.value))
+    .filter((r) => !r.expiresAt || r.expiresAt > now.value),
 );
 const customCount = computed(() => state.rules.filter((r) => r.src !== 'blocklist').length);
 const exceptionCount = computed(() => state.rules.length - customCount.value);
@@ -58,6 +69,47 @@ async function addRule() {
   } catch { /* the alert stack carries the reason */ }
 }
 
+const tempNormalized = computed(() => normalizeDomain(tempDomain.value.trim()));
+const tempMinutesOk = computed(() => {
+  const n = Number(tempMinutes.value);
+  return Number.isInteger(n) && n >= 1 && n <= MAX_TEMP_MINUTES;
+});
+const tempInvalid = computed(() => (Boolean(tempDomain.value.trim()) && !tempNormalized.value) || !tempMinutesOk.value);
+const tempNote = computed(() => {
+  if (tempDomain.value.trim() && !tempNormalized.value) return t('Needs a real domain, like ads.example.net.');
+  if (!tempMinutesOk.value) return t('Minutes must be a whole number between 1 and {max}.').replace('{max}', String(MAX_TEMP_MINUTES));
+  return t('Allow wins over the blocklist while it runs, then the rule discards itself.');
+});
+
+async function addTemp() {
+  const value = tempNormalized.value;
+  const minutes = Number(tempMinutes.value);
+  if (!value || !tempMinutesOk.value) return;
+  try {
+    await runOp('rules.temp', {
+      verb: t('Add temporary allow'),
+      ok: (r) => `${r.domain} ${t('allowed for {n} min').replace('{n}', minutes)}`,
+      undo: async (r) => {
+        await api.deleteRule(r.domain);
+        await loadRules();
+      },
+      fn: async () => {
+        const r = await api.addRule(value, 'allow', minutes);
+        await loadRules();
+        return r;
+      },
+    });
+    tempDomain.value = '';
+  } catch { /* the alert stack carries the reason */ }
+}
+
+function expiresIn(r) {
+  const mins = Math.max(1, Math.ceil((r.expiresAt - now.value) / 60_000));
+  return mins < 60
+    ? t('expires in {n} min').replace('{n}', String(mins))
+    : t('expires in {n} h').replace('{n}', String(Math.ceil(mins / 60)));
+}
+
 async function importBulk() {
   if (!bulkReady.value) return;
   const text = bulkText.value.trim();
@@ -85,7 +137,11 @@ async function removeRule(r) {
     verb: t('Remove rule'),
     ok: () => `${r.domain} ${t('removed')}`,
     undo: async (res) => {
-      await api.addRule(res.domain, res.kind);
+      // A temporary row comes back temporary, for whatever time it had left.
+      const minutes = r.expiresAt
+        ? Math.max(1, Math.ceil((r.expiresAt - Date.now()) / 60_000))
+        : 0;
+      await api.addRule(res.domain, res.kind, minutes || undefined);
       await loadRules();
     },
     fn: async () => {
@@ -157,6 +213,48 @@ function onFilter(e) {
       <p id="rule-note" class="hint mt-2.5" :class="invalid && 'text-block'" aria-live="polite">
         {{ note }}
       </p>
+    </section>
+
+    <!-- Temporary allow: domain + time, the rule discards itself at the deadline -->
+    <section class="panel p-5">
+      <h2 class="text-[15px] font-medium">{{ t('Allow for a while') }}</h2>
+      <p class="hint mt-1">{{ t('A temporary allow behaves like an allow rule until its deadline, then discards itself.') }}</p>
+      <form class="mt-3 flex flex-wrap items-end gap-2.5" @submit.prevent="addTemp">
+        <input
+          v-model="tempDomain"
+          type="text"
+          class="field flex-1 min-w-[180px] st"
+          placeholder="ads.example.net"
+          :aria-label="t('Domain')"
+          autocapitalize="none"
+          spellcheck="false"
+          :aria-invalid="Boolean(tempDomain.trim()) && !tempNormalized"
+          aria-describedby="temp-note"
+        />
+        <label class="flex items-center gap-2">
+          <input
+            v-model.number="tempMinutes"
+            type="number"
+            min="1"
+            :max="MAX_TEMP_MINUTES"
+            step="1"
+            class="field w-24 st"
+            :aria-label="t('Minutes')"
+            aria-describedby="temp-note"
+          />
+          <span class="text-[12.5px] text-muted">{{ t('minutes') }}</span>
+        </label>
+        <AppButton
+          variant="solid"
+          type="submit"
+          busy-key="rules.temp"
+          :disabled="!tempNormalized || !tempMinutesOk"
+          class="w-full sm:w-auto"
+        >
+          {{ t('Add temporary allow') }}
+        </AppButton>
+      </form>
+      <p id="temp-note" class="hint mt-2.5" :class="tempInvalid && 'text-block'" aria-live="polite">{{ tempNote }}</p>
     </section>
 
     <!-- Bulk -->
@@ -249,6 +347,13 @@ function onFilter(e) {
                     : t('Set in this dashboard')"
                 >
                   {{ r.src === 'blocklist' ? t('blocklist') : t('custom') }}
+                </span>
+                <span
+                  v-if="r.expiresAt"
+                  class="text-[12px] st rounded border border-beacon/40 text-beacon px-2 py-0.5 whitespace-nowrap ml-1"
+                  :title="new Date(r.expiresAt).toLocaleString()"
+                >
+                  {{ expiresIn(r) }}
                 </span>
               </td>
               <td class="px-5 py-3 text-right whitespace-nowrap">

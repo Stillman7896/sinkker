@@ -66,6 +66,12 @@ versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   is never touched) and in the cache `max-age` — so a resolver publishing
   30–60 s TTLs is not re-asked every half minute. Off by default, because a
   record that genuinely changes that fast may then answer for up to 5 minutes.
+- **Temporary allow rules**: the Rules tab gains an *Allow for a while* panel
+  (domain + minutes, 1–10,080) and a log row's menu gains *Allow for 15
+  minutes*. The rule is stored with its deadline in the same KV blob, wins over
+  every block layer while it runs, then discards itself at the deadline — the
+  clock is checked wherever rules are matched or listed, so expiry needs no
+  timer and no write; the dead line leaves the blob on the next load.
 - **Threat feed (TIF) blocking** (`tifProtection`, default off): optional layer
   backed by the HaGeZi TIF list (Threat Intelligence Feeds, ~1.4M entries of
   malware, phishing and scam domains). The list exceeds the free-plan CPU

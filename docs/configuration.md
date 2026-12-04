@@ -196,7 +196,7 @@ up to 5 minutes.
 | `/dns-query` | DoH endpoint (RFC 8484; GET `?dns=` or POST `application/dns-message`); optional client tag via `/dns-query/<tag>` or `?tag=` |
 | `/` | 302 → `/dashboard` when the client sends `Accept: text/html` |
 | `/dashboard` | Dashboard UI (static asset, SPA fallback) |
-| `/api/rules` | List / add (POST `{domain,kind}`) / delete |
+| `/api/rules` | List / add (POST `{domain,kind}`; an extra `minutes` makes the allow temporary, 1–10,080) / delete |
 | `/api/rules/bulk` | Bulk import `{kind, domains}` |
 | `/api/test` | Run full pipeline for a domain (mirrors live filtering) |
 | `/api/settings` | Get (GET: settings + resolved provider + preset list + `blocklist` payload) / save (POST `{cnameUncloaking, rebindProtection, idnBlock, tldBlock, keywordBlock, regexBlock, blocklistUrls, logPassed, logRetentionDays, upstreamPreset, upstreamUrl, upstreamRelay, upstreamFailover, upstreamFallbackUrl, minCacheTtl, blockedResponse, tifProtection}`) |
@@ -224,6 +224,16 @@ The dashboard **Rules** page splits them into Block and Allow views, and every
 row carries a source badge: *custom* rows live in KV and can be deleted there;
 *blocklist* rows are `@@` exceptions from the remote list, shown read-only (the
 API answers 400 on a delete attempt).
+
+**Temporary allows** — the *Allow for a while* panel on that page, and
+*Allow for 15 minutes* in a log row's menu: POST `/api/rules` with
+`{domain, kind: "allow", minutes}` (1–10,080) stores the rule with a deadline
+(`temp<TAB>domain<TAB>expiresAt` in the same KV blob). It wins over every block
+layer while it runs — the shared blocklist included — then stops matching at the
+deadline with no write at expiry: the clock is checked wherever rules are
+matched or listed, and the line is purged from the blob on the next load or
+write. Live temporary rules show up in `GET /api/rules` with `expiresAt`;
+expired ones never reach the response, and a backup export contains none of them.
 
 ## Blocklist files and subscriptions
 

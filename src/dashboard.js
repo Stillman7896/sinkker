@@ -6,7 +6,7 @@
 // `ctx` (built by worker.js) carries the KV-backed stores and the test fn:
 //   { rules, settings, keywords, regex, tlds, testFn }
 
-import { normalizeDomain } from './rules.js';
+import { normalizeDomain, MAX_TEMP_MINUTES } from './rules.js';
 import { toUnicode } from './idn.js';
 import { normalizeRoute } from './routing.js';
 import { normalizeTld, normalizeKeyword, normalizeRegex } from './lists.js';
@@ -477,9 +477,10 @@ export async function handleApi(request, env, url, ctx) {
   if (path === '/api/rules' && request.method === 'GET') {
     await rules.refresh(true);
     const custom = (await rules.list()).map((r) => ({ ...r, src: 'custom' }));
+    const temp = (await rules.listTemporary()).map((r) => ({ ...r, src: 'custom' }));
     // `@@` exceptions from the remote blocklist surface as read-only allow rows.
     const exceptions = ctx.blocklist ? ctx.blocklist.exceptionRules() : [];
-    return json({ rules: [...custom, ...exceptions] });
+    return json({ rules: [...custom, ...temp, ...exceptions] });
   }
 
   if (path === '/api/rules' && request.method === 'POST') {
@@ -490,6 +491,18 @@ export async function handleApi(request, env, url, ctx) {
     if (!domain) return json({ error: 'invalid domain' }, { status: 400 });
     if (body.kind !== 'allow' && body.kind !== 'deny') {
       return json({ error: 'kind must be allow|deny' }, { status: 400 });
+    }
+
+    // `minutes` makes the rule temporary: it discards itself at the deadline.
+    if (body.minutes !== undefined && body.minutes !== null) {
+      if (body.kind !== 'allow') {
+        return json({ error: 'temporary rules can only be allow' }, { status: 400 });
+      }
+      if (!Number.isInteger(body.minutes) || body.minutes < 1 || body.minutes > MAX_TEMP_MINUTES) {
+        return json({ error: `minutes must be a whole number between 1 and ${MAX_TEMP_MINUTES}` }, { status: 400 });
+      }
+      const temp = await rules.putTemp(domain, body.minutes);
+      return json({ ok: true, domain: temp.domain, kind: 'allow', expiresAt: temp.expiresAt });
     }
 
     await rules.put(domain, body.kind);
