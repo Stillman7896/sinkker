@@ -258,6 +258,8 @@ const ZH = {
   'Queries are encrypted for the resolver and posted through this relay, so neither end sees both the name and your network.': '查询对解析器加密并经此中继转发，两端都无法同时看到域名和你的网络。',
   'In use': '使用中', 'Fallback DNS server': '备用 DNS 服务器',
   'Retry a second server when this one is unreachable, errors, or answers SERVFAIL/REFUSED.': '当主服务器不可达、出错或返回 SERVFAIL/REFUSED 时，重试第二台服务器。',
+  'Minimum cache TTL': '最小缓存 TTL',
+  'Raise an upstream TTL below 300 s to 300 s — in the answer and in the cache — so short-TTL resolvers are not re-asked every 30 s. A record that really changes that fast may answer for up to 5 minutes.': '把低于 300 秒的上游 TTL 提高到 300 秒 — 应答与缓存同步生效 — 避免每 30 秒就重新询问 TTL 很短的解析器。确实快速变化的记录可能最多在 5 分钟内保持旧应答。',
   'Custom fallback URL (optional)': '自定义备用地址（可选）',
   'Leave empty to use the built-in alternate provider. The fallback answers in place of the primary only after the primary fails; NXDOMAIN from the primary is a real answer and is never retried.': '留空则使用内置备用提供方。备用服务器仅在主服务器失败后接管应答；主服务器的 NXDOMAIN 是真实应答，不会重试。',
   'Answered': '已应答', 'Domain response routing': '域名应答路由',

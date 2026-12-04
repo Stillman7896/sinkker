@@ -10,6 +10,10 @@ import { SettingsStore } from '../src/settings.js';
 import { Blocklist, BLOCKLIST_ENTRY_LIMIT, DEFAULT_BLOCKLIST_URL, MAX_BLOCKLIST_URLS } from '../src/blocklist.js';
 import { buildQuery, buildResponse, FakeKV, v4rdata } from './helpers.js';
 
+// Real SQLite for the delete-vs-FTS regression test; absent (and the test
+// skipped) on runtimes that still gate node:sqlite behind a flag.
+const sqlite = await import('node:sqlite').then((m) => m, () => null);
+
 /**
  * @param {KVLike} kv
  * @returns {ApiCtx}
@@ -664,11 +668,25 @@ const LOG_ROWS = [
   { id: 4, domain: 'c.example', status: 'tld', filter: 'tld', ts: 2000, qtype: 1, client: 'laptop' },
 ];
 
-/** @returns {D1Like & {rows: Array<Record<string, any>>, sqls: string[]}} */
-function logsD1() {
+/**
+ * @param {{legacyTrigger?: boolean, backfilled?: boolean}} [flags]
+ *   legacyTrigger: a delete trigger from before the `fts_cutoff` guard exists;
+ *   backfilled: the one-time 72 h backfill has already run (d1_meta marker).
+ * @returns {D1Like & {rows: Array<Record<string, any>>, sqls: string[], bound: string[]}}
+ */
+function logsD1(flags = {}) {
+  const backfilled = flags.backfilled !== false;
+  /** What sqlite_master reports for dns_logs_fts_ad; the migration DDL mutates it. */
+  /** @type {string|null} */
+  let triggerSql = flags.legacyTrigger === true
+    ? "CREATE TRIGGER dns_logs_fts_ad AFTER DELETE ON dns_logs BEGIN INSERT INTO dns_logs_fts(dns_logs_fts, rowid, domain) VALUES ('delete', old.id, old.domain); END"
+    : null;
   const rows = LOG_ROWS.slice();
   /** @type {string[]} */
   const sqls = [];
+  /** Bound arguments, as `sql | arg, arg` — the guard writes its horizon this way. */
+  /** @type {string[]} */
+  const bound = [];
   /** @param {string} sql @param {any[]} args @returns {[any[], number]} filtered rows + how many args the WHERE consumed */
   const conds = (sql, args) => {
     const m = /WHERE ([^]*?)(?=\s+ORDER BY|\s+GROUP BY|\s+LIMIT|$)/i.exec(sql);
@@ -707,13 +725,25 @@ function logsD1() {
   };
   /** @param {string} sql @param {any[]} args */
   const stmt = (sql, args) => {
+    if (args.length) bound.push(sql + ' | ' + args.join(','));
+    const noop = { all: async () => ({ results: [] }), first: async () => null, run: async () => ({ success: true }) };
+    // The guard migration: drop the legacy trigger, install the guarded one.
+    if (/^DROP TRIGGER IF EXISTS dns_logs_fts_ad/i.test(sql)) { triggerSql = null; return noop; }
+    if (/^CREATE TRIGGER IF NOT EXISTS dns_logs_fts_ad/i.test(sql)) { triggerSql = sql; return noop; }
     // FTS bootstrap DDL / backfill / meta reads: no-ops (in-memory mock).
     if (/^CREATE (VIRTUAL TABLE|TABLE|TRIGGER)/i.test(sql) ||
-        /^INSERT INTO (d1_meta|dns_logs_fts)/i.test(sql)) {
-      return { all: async () => ({ results: [] }), first: async () => null, run: async () => ({ success: true }) };
+        /^DROP TRIGGER/i.test(sql) ||
+        /^INSERT (OR IGNORE )?INTO (d1_meta|dns_logs_fts)/i.test(sql)) {
+      return noop;
     }
-    if (/^SELECT v FROM d1_meta/i.test(sql)) {
-      return { all: async () => ({ results: [] }), first: async () => null, run: async () => ({ success: true }) };
+    if (/^SELECT v FROM d1_meta/i.test(sql)) return noop;
+    if (/FROM sqlite_master/i.test(sql)) {
+      const trig = triggerSql ? [{ sql: triggerSql }] : [];
+      return { all: async () => ({ results: trig }), first: async () => trig[0] ?? null, run: async () => ({ success: true }) };
+    }
+    if (/FROM d1_meta WHERE k = 'fts_backfill'/i.test(sql)) {
+      const hit = backfilled ? [{ ok: 1 }] : [];
+      return { all: async () => ({ results: hit }), first: async () => hit[0] ?? null, run: async () => ({ success: true }) };
     }
     const [out, used] = conds(sql, args);
     const limit = Number(args[used] ?? Infinity);
@@ -759,6 +789,7 @@ function logsD1() {
     rows,
     /** every SQL handed to prepare(), for read-budget assertions */
     sqls,
+    bound,
     async batch(stmts /** @type {D1Statement[]} */) {
       for (const st of stmts) await st.run();
       return [];
@@ -879,6 +910,7 @@ test('logs list: small sets report an exact total and stop paging', async () => 
 /** @param {KVLike} kv */
 async function login(kv) {
   const ctx = mkCtx(kv);
+  /** @type {Env} */
   const env = { DASHBOARD_PASSWORD: PASSWORD };
   const cookie = cookieFrom(await call(ctx, env, '/api/session', {
     method: 'POST', body: { password: PASSWORD },
@@ -1267,4 +1299,163 @@ test('settings: blocklistUrls validation in the patch', async () => {
   assert.equal(reset.status, 200);
   assert.equal((await reset.json()).settings.blocklistUrls, null, 'null hands control back to the variable');
   assert.equal(JSON.parse(kv.data.get('settings:main') ?? '{}').blocklistUrls, null);
+});
+
+// ---- log deletes vs the FTS search index ---------------------------------------
+
+test('settings: minCacheTtl toggles like any other boolean', async () => {
+  const kv = new FakeKV({ 'settings:main': JSON.stringify({ minCacheTtl: true, idnBlock: true }) });
+  const { ctx, env, cookie } = await login(kv);
+
+  const off = await call(ctx, env, '/api/settings', { method: 'POST', cookie, body: { minCacheTtl: false } });
+  assert.equal(off.status, 200);
+  assert.equal((await off.json()).settings.minCacheTtl, false);
+  const blob = JSON.parse(kv.data.get('settings:main') ?? '{}');
+  assert.equal(blob.minCacheTtl, false, 'stored');
+  assert.equal(blob.idnBlock, true, 'unrelated toggles survive the save');
+
+  const ignored = await call(ctx, env, '/api/settings', { method: 'POST', cookie, body: { minCacheTtl: 'yes' } });
+  assert.equal(ignored.status, 400, 'a string is not a toggle');
+});
+
+test('logs: ?clear=1 empties the table', async () => {
+  const kv = new FakeKV();
+  const db = logsD1();
+  const { ctx, env, cookie } = await login(kv);
+  env.LOGS = db;
+
+  const res = await call(ctx, env, '/api/logs?clear=1', { method: 'DELETE', cookie });
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).ok, true);
+  assert.equal(db.rows.length, 0, 'every row is gone');
+});
+
+test('logs: a legacy delete trigger is swapped for the guarded one before deleting', async () => {
+  const kv = new FakeKV();
+  const db = logsD1({ legacyTrigger: true });
+  const { ctx, env, cookie } = await login(kv);
+  env.LOGS = db;
+
+  const res = await call(ctx, env, '/api/logs?clear=1', { method: 'DELETE', cookie });
+  assert.equal(res.status, 200);
+  assert.ok(db.sqls.some((s) => /^DROP TRIGGER IF EXISTS dns_logs_fts_ad/.test(s)),
+    'the unguarded trigger goes');
+  assert.ok(db.sqls.some((s) => /^CREATE TRIGGER IF NOT EXISTS dns_logs_fts_ad .*WHEN old\.ts >= \(SELECT CAST\(v AS INTEGER\) FROM d1_meta/.test(s)),
+    'the guarded one replaces it');
+
+  const write = db.bound.find((s) => s.includes("'fts_cutoff'"));
+  assert.ok(write, 'the horizon is written to d1_meta');
+  const horizon = Number(write.split('|')[1].trim());
+  assert.ok(Math.abs(horizon - (Date.now() - 3 * 86400000)) < 60_000,
+    'backfilled index: the horizon is now minus the 72 h window');
+
+  db.sqls.length = 0;
+  const again = await call(ctx, env, '/api/logs?clear=1', { method: 'DELETE', cookie });
+  assert.equal(again.status, 200);
+  assert.ok(!db.sqls.some((s) => /^DROP TRIGGER/.test(s)), 'second delete finds nothing to migrate');
+});
+
+test('logs: without a backfill marker the horizon is rows created from now on', async () => {
+  const kv = new FakeKV();
+  const db = logsD1({ legacyTrigger: true, backfilled: false });
+  const { ctx, env, cookie } = await login(kv);
+  env.LOGS = db;
+
+  const res = await call(ctx, env, '/api/logs?clear=1', { method: 'DELETE', cookie });
+  assert.equal(res.status, 200);
+  const write = db.bound.find((s) => s.includes("'fts_cutoff'"));
+  assert.ok(write);
+  const horizon = Number(write.split('|')[1].trim());
+  assert.ok(Math.abs(horizon - Date.now()) < 60_000,
+    'nothing pre-existing is known to be indexed, so nothing pre-existing is touched');
+});
+
+test('logs: deletes work against real SQLite while rows outside the index exist', { skip: sqlite ? false : 'node:sqlite unavailable' }, async () => {
+  if (!sqlite) return;
+  const { DatabaseSync } = sqlite;
+  const db = new DatabaseSync(':memory:');
+  /** node:sqlite returns `Row | undefined`; one() keeps the assertions readable. @param {string} sql @returns {any} */
+  const one = (sql) => db.prepare(sql).get();
+
+  // The schema a pre-fix deployment has: rows exist before the search index,
+  // the backfill only indexed the newest 72 h, and the delete trigger is the
+  // unguarded one. Asking FTS to drop an unindexed rowid aborts the statement.
+  db.exec(
+    'CREATE TABLE dns_logs (id INTEGER PRIMARY KEY AUTOINCREMENT, domain TEXT NOT NULL,' +
+    ' status TEXT NOT NULL, filter TEXT NOT NULL, ts INTEGER NOT NULL, qtype INTEGER, client TEXT);' +
+    'CREATE TABLE d1_meta (k TEXT PRIMARY KEY, v TEXT);',
+  );
+  const now = Date.now();
+  const ins = db.prepare('INSERT INTO dns_logs (domain, status, filter, ts) VALUES (?, ?, ?, ?)');
+  for (let i = 0; i < 5; i++) ins.run(`old${i}.example.com`, 'allow', 'allowlist', now - 10 * 86400000);
+  for (let i = 0; i < 5; i++) ins.run(`recent${i}.example.com`, 'deny', 'denylist', now - 3600000);
+  db.exec(
+    "CREATE VIRTUAL TABLE dns_logs_fts USING fts5(domain, content='dns_logs', content_rowid='id', tokenize='trigram');" +
+    'CREATE TRIGGER dns_logs_fts_ai AFTER INSERT ON dns_logs BEGIN INSERT INTO dns_logs_fts(rowid, domain) VALUES (new.id, new.domain); END;' +
+    'CREATE TRIGGER dns_logs_fts_ad AFTER DELETE ON dns_logs BEGIN INSERT INTO dns_logs_fts(dns_logs_fts, rowid, domain) VALUES (\'delete\', old.id, old.domain); END;',
+  );
+  db.exec(`INSERT INTO dns_logs_fts (rowid, domain) SELECT id, domain FROM dns_logs WHERE ts >= ${now - 3 * 86400000}`);
+  db.exec("INSERT INTO d1_meta (k, v) VALUES ('fts_backfill', '1')");
+  // `count(*) FROM dns_logs_fts` walks the *content* table on an external-content
+  // fts5 table; `_docsize` is the shadow table with one row per indexed document.
+  assert.equal(one('SELECT count(*) AS c FROM dns_logs_fts_docsize').c, 5, 'only the recent rows are indexed');
+
+  /** Minimal D1 over node:sqlite. @param {string} sql */
+  const prepare = (sql) => {
+    /** @param {any[]} args */
+    const stmt = (args) => ({
+      run: async () => {
+        if (args.length) db.prepare(sql).run(...args);
+        else db.exec(sql);
+        return { success: true };
+      },
+      first: async () => /** @type {any} */ (
+        (args.length ? db.prepare(sql).get(...args) : db.prepare(sql).get()) ?? null
+      ),
+      all: async () => ({ results: args.length ? db.prepare(sql).all(...args) : db.prepare(sql).all() }),
+    });
+    /** @type {D1Statement} */
+    const statement = {
+      bind: (...args) => stmt(args),
+      run: () => stmt([]).run(),
+      first: () => stmt([]).first(),
+      all: () => stmt([]).all(),
+    };
+    return statement;
+  };
+  /** @type {D1Like} */
+  const logs = {
+    prepare,
+    async batch(stmts) {
+      db.exec('BEGIN');
+      try {
+        for (const st of stmts) await st.run();
+        db.exec('COMMIT');
+      } catch (e) {
+        db.exec('ROLLBACK');
+        throw e;
+      }
+      return [];
+    },
+  };
+
+  const kv = new FakeKV();
+  const { ctx, env, cookie } = await login(kv);
+  env.LOGS = logs;
+  const rows = () => one('SELECT count(*) AS c FROM dns_logs').c;
+  const indexed = () => one('SELECT count(*) AS c FROM dns_logs_fts_docsize').c;
+
+  const single = await call(ctx, env, '/api/logs/1', { method: 'DELETE', cookie }); // an old, unindexed row
+  assert.equal(single.status, 200, 'deleting a row the index never saw works');
+  assert.equal(rows(), 9);
+
+  const clear = await call(ctx, env, '/api/logs?clear=1', { method: 'DELETE', cookie });
+  assert.equal(clear.status, 200, 'clear-all works with unindexed rows in the table');
+  assert.equal(rows(), 0);
+  assert.equal(indexed(), 0, 'the indexed rows dropped out of the index as well');
+
+  const trigger = one("SELECT sql FROM sqlite_master WHERE name = 'dns_logs_fts_ad'").sql;
+  assert.match(trigger, /fts_cutoff/, 'the deployed trigger is now the guarded one');
+  const horizon = Number(one("SELECT v FROM d1_meta WHERE k = 'fts_cutoff'").v);
+  assert.ok(Math.abs(horizon - (now - 3 * 86400000)) < 60_000, 'horizon = the backfill window');
 });

@@ -1,7 +1,7 @@
 // test/dns.test.js — DNS wire parsing, response builders, TTL, base64url.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Buf, parseQuestion, buildNxdomainResponse, buildRefusedResponse, buildBlockedResponse, summariseAnswers, RR, minTtl, base64urlDecode, ednsDo, buildQueryMessage, joinBufs, encodeName, cnameChain, expandName } from '../src/dns.js';
+import { Buf, parseQuestion, buildNxdomainResponse, buildRefusedResponse, buildBlockedResponse, summariseAnswers, RR, minTtl, enforceMinTtl, base64urlDecode, ednsDo, buildQueryMessage, joinBufs, encodeName, cnameChain, expandName } from '../src/dns.js';
 import { buildQuery, buildResponse, v4rdata } from './helpers.js';
 
 /** @param {Uint8Array} buf */
@@ -216,4 +216,55 @@ test('cnameChain: plain, compressed, chain, none', () => {
 test('expandName: rejects truncation and pointer loops', () => {
   assert.equal(expandName(new Uint8Array([3, 97]), 0), null);
   assert.equal(expandName(new Uint8Array([0xc0, 0x00]), 0), null);
+});
+
+test('enforceMinTtl: short record TTLs are raised to the floor, long ones kept', () => {
+  const resp = buildResponse(buildQuery('a.b'), [
+    { type: 1, rdata: v4rdata('1.2.3.4'), ttl: 30 },
+    { type: 5, rdata: [3, 97, 98, 99, 0], ttl: 3600 },
+  ]);
+
+  const raised = enforceMinTtl(resp, 300);
+  assert.notEqual(raised, resp, 'a copy, the cached input stays as upstream sent it');
+  assert.equal(minTtl(resp), 30, 'input untouched');
+  assert.equal(minTtl(raised), 300, 'floor is what the cache will see');
+  const expected = buildResponse(buildQuery('a.b'), [
+    { type: 1, rdata: v4rdata('1.2.3.4'), ttl: 300 },
+    { type: 5, rdata: [3, 97, 98, 99, 0], ttl: 3600 },
+  ]);
+  assert.deepEqual([...raised], [...expected],
+    'only the record below the floor changed; the 3600 s CNAME is left alone');
+
+  const untouched = enforceMinTtl(raised, 300);
+  assert.equal(untouched, raised, 'nothing below the floor -> same buffer back');
+});
+
+test('enforceMinTtl: the EDNS OPT record keeps its flags, not a TTL', () => {
+  const out = [...buildResponse(buildQuery('a.b'), [{ type: 1, rdata: v4rdata('1.2.3.4'), ttl: 30 }])];
+  out[10] = 0;
+  out[11] = 1; // ARCOUNT = 1
+  out.push(
+    0,          // root NAME
+    0x00, 0x29, // TYPE = OPT (41)
+    0x04, 0xd0, // CLASS = payload size 1232
+    0, 0, 0x80, 0, // "TTL": ext-rcode, version, flags (DO bit)
+    0, 0,        // RDLEN = 0
+  );
+  const resp = Uint8Array.from(out);
+  const optTtlAt = resp.length - 6;
+
+  const raised = enforceMinTtl(resp, 300);
+  assert.equal(minTtl(raised), 300, 'the answer record was raised');
+  assert.deepEqual([...raised.slice(optTtlAt, optTtlAt + 4)], [0, 0, 0x80, 0],
+    'OPT flags survive — rewriting them would be an EDNS version/rcode change');
+});
+
+test('enforceMinTtl: floor 0, degenerate and truncated input pass through', () => {
+  const resp = buildResponse(buildQuery('a.b'), [{ type: 1, rdata: v4rdata('1.2.3.4'), ttl: 30 }]);
+  assert.equal(enforceMinTtl(resp, 0), resp, 'floor 0 disables the rewrite');
+  assert.equal(enforceMinTtl(/** @type {any} */ (null), 300), null);
+  assert.equal(enforceMinTtl(new Uint8Array(4), 300).length, 4);
+
+  const cut = resp.slice(0, 20); // header + question, no records to walk
+  assert.equal(enforceMinTtl(cut, 300), cut, 'truncated message returned as-is');
 });

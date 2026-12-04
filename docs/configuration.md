@@ -84,6 +84,7 @@ and is shared across every colo.
 | `upstreamRelay` | `''` | `settings:main` |
 | `upstreamFailover` | `true` | `settings:main` |
 | `upstreamFallbackUrl` | `''` | `settings:main` |
+| `minCacheTtl` | `false` | `settings:main` |
 | `blockedResponse` | `'nxdomain'` | `settings:main` |
 
 **Propagation:** each isolate caches settings for 30 s and reads are zero-I/O on
@@ -171,6 +172,23 @@ and an upstream failure still answers SERVFAIL. The chosen value is part of the
 answer-cache key, so switching it takes effect on the next query rather than
 after `BLOCKED_MAX_AGE` (300 s) expires.
 
+### Minimum cache TTL (`minCacheTtl`, default OFF)
+
+An upstream that publishes 30–60 s TTLs makes every resolver in the chain —
+including this one — re-ask every half minute. With the toggle on, every record
+TTL below 300 s is raised to 300 s: in the records of the answer that leaves
+here (the EDNS OPT record is never touched, its “TTL” field is not a lifetime)
+and in the `max-age` this Worker and the edge cache store it under. An
+NXDOMAIN/NODATA answer carries no record TTL, so its own 60 s cache window is
+raised to 300 s as well.
+
+Blocked answers, response routes and the upstream-failure response keep their
+fixed windows — the floor applies only to answers that came from upstream. The
+toggle is part of the answer-cache key, so switching it takes effect on the
+next query. It is off by default because a record that genuinely changes every
+30 seconds (fast-flux balancing, post-failover answers) would then answer for
+up to 5 minutes.
+
 ## Endpoints
 
 | Path | Description |
@@ -181,7 +199,7 @@ after `BLOCKED_MAX_AGE` (300 s) expires.
 | `/api/rules` | List / add (POST `{domain,kind}`) / delete |
 | `/api/rules/bulk` | Bulk import `{kind, domains}` |
 | `/api/test` | Run full pipeline for a domain (mirrors live filtering) |
-| `/api/settings` | Get (GET: settings + resolved provider + preset list + `blocklist` payload) / save (POST `{cnameUncloaking, rebindProtection, idnBlock, tldBlock, keywordBlock, regexBlock, blocklistUrls, logPassed, logRetentionDays, upstreamPreset, upstreamUrl, upstreamRelay, upstreamFailover, upstreamFallbackUrl, blockedResponse, tifProtection}`) |
+| `/api/settings` | Get (GET: settings + resolved provider + preset list + `blocklist` payload) / save (POST `{cnameUncloaking, rebindProtection, idnBlock, tldBlock, keywordBlock, regexBlock, blocklistUrls, logPassed, logRetentionDays, upstreamPreset, upstreamUrl, upstreamRelay, upstreamFailover, upstreamFallbackUrl, minCacheTtl, blockedResponse, tifProtection}`) |
 | `/api/blocklists` | List (GET: subscriptions + `total`/`entryLimit`/`maxUrls`) / add (POST `{url}`) / remove (DELETE `?url=`) |
 | `/api/blocklists/refresh` | Revalidate every subscription against its origin (POST) |
 | `/api/tif` | Threat feed status (GET: `meta`, `enabled`, `builder`) / rebuild (POST) |
@@ -190,7 +208,7 @@ after `BLOCKED_MAX_AGE` (300 s) expires.
 | `/api/filters/tlds` | List / add (POST `{value}`) / remove (DELETE `?value=`) |
 | `/api/filters/keywords` | Same, for blocked keywords |
 | `/api/filters/regex` | Same, for regex rules |
-| `/api/logs` | Search + paginate logs (GET, `?client=` / `?untagged=1`); delete filtered/all (DELETE) |
+| `/api/logs` | Search + paginate logs (GET, `?client=` / `?untagged=1`); delete filtered, or everything with `?clear=1` (DELETE) |
 | `/api/logs/:id` | Delete a single log row |
 | `/api/session` | Login (POST sets the session cookie, DELETE signs out) |
 | `/healthz` | Stats, effective settings, resolved URLs (503 + `problems[]` when degraded) |
@@ -486,6 +504,17 @@ plan also caps D1 at 100k rows *written* per day — a full-history backfill
 would exhaust that for days. To reindex more history manually:
 
     wrangler d1 execute dns-logs --command "INSERT INTO dns_logs_fts(rowid, domain) SELECT id, domain FROM dns_logs WHERE ts >= (strftime('%s','now','-14 days')*1000) AND id NOT IN (SELECT rowid FROM dns_logs_fts)" --remote
+
+The delete trigger only maintains rows the index holds: asking FTS to drop a
+rowid it never indexed aborts the whole statement ("database disk image is
+malformed"), which is what used to fail `DELETE /api/logs?clear=1` and to make
+the retention prune fail silently. The horizon is `fts_cutoff` in `d1_meta`,
+written when the index is bootstrapped; a missing key disables index upkeep on
+deletes instead of failing them. After the manual reindex above, widen the
+horizon too so those extra rows are cleaned up on delete rather than left
+behind as harmless stale index entries:
+
+    wrangler d1 execute dns-logs --command "INSERT OR REPLACE INTO d1_meta (k, v) VALUES ('fts_cutoff', (strftime('%s','now','-14 days')*1000))" --remote
 
 The **Logs** tab supports search, status filter, client-tag filter, paging
 (Prev/Next + rows-per-page), per-row delete, delete-filtered, and clear-all.

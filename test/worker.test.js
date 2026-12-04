@@ -5,7 +5,7 @@ import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import worker, { resetLogDedup } from '../src/worker.js';
 import { MAX_SOURCE_BYTES } from '../src/blocklist.js';
-import { summariseAnswers } from '../src/dns.js';
+import { summariseAnswers, minTtl } from '../src/dns.js';
 import { buildQuery, buildResponse, v4rdata, FakeKV } from './helpers.js';
 
 // ---- fake Workers globals (must precede any query that triggers loads) -------
@@ -72,6 +72,16 @@ class FakeD1 {
   /** @param {string} sql */
   prepare(sql) {
     const self = this;
+    // FTS bootstrap/meta reads: no search index in the fake, so the delete
+    // guard has nothing to swap and stops after this one read.
+    if (/sqlite_master|FROM d1_meta/i.test(sql)) {
+      return {
+        run: () => ({ success: true }),
+        bind: () => ({ run: () => ({ success: true }), all: async () => ({ results: [] }), first: async () => null }),
+        all: async () => ({ results: [] }),
+        first: async () => null,
+      };
+    }
     if (/pragma_table_info/i.test(sql)) {
       const cols = ['id', 'domain', 'status', 'filter', 'ts', 'qtype', 'client'].map((name) => ({ name }));
       return {
@@ -84,7 +94,8 @@ class FakeD1 {
     /** @param {any[]} args */
     const exec = (args) => {
       self.ops.push({ sql, args });
-      if (/^INSERT/i.test(sql)) {
+      if (/^INSERT OR IGNORE/i.test(sql)) { /* d1_meta key, not a log row */
+      } else if (/^INSERT/i.test(sql)) {
         self.rows.push({
           id: self.sn++, domain: args[0], status: args[1],
           filter: args[2], ts: args[3], qtype: args[4], client: args[5] ?? null,
@@ -1331,4 +1342,78 @@ test('CNAME uncloaking: an unchanged tracker list revalidates with a 304 and wri
   const cloakWrites = written.filter((k) => k.startsWith('cloak:'));
   assert.deepEqual(cloakWrites, [], 'a 304 refresh costs zero KV writes, got: ' + written.join(', '));
   globalThis.__answers = undefined;
+});
+
+// ---- minimum cache TTL (settings.minCacheTtl) ---------------------------------
+
+test('minCacheTtl: off keeps the upstream TTL, on raises answer and cache to 300 s', async () => {
+  const kv = new FakeKV();
+  const env = mkEnv({ kv, d1: new FakeD1() });
+
+  const savedFetch = globalThis.fetch;
+  let upstreamCalls = 0;
+  globalThis.fetch = /** @type {any} */ (async (/** @type {any} */ input, /** @type {any} */ init) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    if (url === BLOCKLIST_URL) return new Response('ok.test\n', { status: 200 });
+    upstreamCalls++;
+    const q = new Uint8Array(/** @type {ArrayBuffer} */ (init && init.body));
+    return new Response(buildResponse(q, [{ type: 1, rdata: v4rdata('93.184.216.34'), ttl: 30 }]));
+  });
+
+  try {
+    const off = await dohGet(env, buildQuery('floored.foo.com', { id: 0x1111 }));
+    const offBody = new Uint8Array(await off.arrayBuffer());
+    assert.equal(off.headers.get('cache-control'), 'max-age=30', 'default setting honours upstream');
+    assert.equal(minTtl(offBody), 30, 'record TTL passed through unchanged');
+    assert.equal(upstreamCalls, 1);
+
+    const login = await worker.fetch(new Request('https://worker.test/api/session', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: 'pw' }),
+    }), env);
+    const cookie = (login.headers.get('set-cookie') || '').split(';')[0];
+    const saved = await worker.fetch(new Request('https://worker.test/api/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ minCacheTtl: true }),
+    }), env);
+    assert.equal(saved.status, 200);
+    assert.equal((await saved.json()).settings.minCacheTtl, true);
+
+    const on = await dohGet(env, buildQuery('floored.foo.com', { id: 0x2222 }));
+    const onBody = new Uint8Array(await on.arrayBuffer());
+    assert.equal(upstreamCalls, 2, 'the toggle is part of the answer-cache epoch');
+    assert.equal(minTtl(onBody), 300, 'record TTL raised to the floor');
+    assert.equal(on.headers.get('cache-control'), 'max-age=300', 'the cache stores the raised TTL');
+
+    const hit = await dohGet(env, buildQuery('floored.foo.com', { id: 0x3333 }));
+    const hitBody = new Uint8Array(await hit.arrayBuffer());
+    assert.equal(upstreamCalls, 2, 'raised answer is cached like any other');
+    assert.equal((hitBody[0] << 8) | hitBody[1], 0x3333, 'transaction ID rewritten on the hit');
+  } finally {
+    globalThis.fetch = savedFetch;
+  }
+});
+
+test('minCacheTtl: an NXDOMAIN answer has no record TTL, so its cache window gets the floor', async () => {
+  const kv = new FakeKV({ 'settings:main': JSON.stringify({ minCacheTtl: true }) });
+  const env = mkEnv({ kv, d1: new FakeD1() });
+
+  const savedFetch = globalThis.fetch;
+  globalThis.fetch = /** @type {any} */ (async (/** @type {any} */ input, /** @type {any} */ init) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    if (url === BLOCKLIST_URL) return new Response('ok.test\n', { status: 200 });
+    const q = new Uint8Array(/** @type {ArrayBuffer} */ (init && init.body));
+    return new Response(buildResponse(q, [], 3));
+  });
+
+  try {
+    const res = await dohGet(env, buildQuery('nx.floored.net', { id: 0x1111 }));
+    assert.equal(rcode(new Uint8Array(await res.arrayBuffer())), 3, 'still NXDOMAIN');
+    assert.equal(res.headers.get('cache-control'), 'max-age=300',
+      'a negative answer carries no record TTL to raise, so the cache window takes the floor');
+  } finally {
+    globalThis.fetch = savedFetch;
+  }
 });

@@ -202,6 +202,26 @@ function buildWhere(entries) {
 // prefix match on idx_dns_logs_domain.
 let logsFtsReady = /** @type {Promise<void> | null} */ (null);
 
+/** Rows the bootstrap indexes: the newest 72 h only. A full backfill would
+ * spend days of the free plan's 100k rows-written/day on one statement. */
+const FTS_BACKFILL_MS = 3 * 86400000;
+
+/**
+ * The delete half of the FTS sync, restricted to rows the index holds. The
+ * 'delete' command of an external-content FTS5 table raises "database disk
+ * image is malformed" for a rowid it never indexed, which aborts the whole
+ * statement: a 500 on `DELETE /api/logs?clear=1` (the backfill covers 72 h,
+ * the table keeps 7 d) and a retention prune that fails silently inside
+ * logQuery. `fts_cutoff` is that horizon — the backfill window plus everything
+ * inserted since — and a missing key makes the comparison NULL, so the trigger
+ * stays out of the way instead of failing a delete (stale index entries are
+ * filtered by the join on dns_logs; a failed DELETE is not recoverable).
+ */
+const FTS_AD_TRIGGER_SQL =
+  "CREATE TRIGGER IF NOT EXISTS dns_logs_fts_ad AFTER DELETE ON dns_logs " +
+  "WHEN old.ts >= (SELECT CAST(v AS INTEGER) FROM d1_meta WHERE k = 'fts_cutoff') " +
+  "BEGIN INSERT INTO dns_logs_fts(dns_logs_fts, rowid, domain) VALUES ('delete', old.id, old.domain); END";
+
 /** Run statements as one batch when the binding supports it.
  * @param {D1Like} logs @param {D1Statement[]} stmts @returns {Promise<unknown>} */
 async function runBatch(logs, stmts) {
@@ -209,16 +229,48 @@ async function runBatch(logs, stmts) {
   for (const st of stmts) await st.run();
 }
 
+/**
+ * Install the guarded delete trigger over a legacy unguarded one — CREATE ...
+ * IF NOT EXISTS never replaces an existing trigger, and a deployment that got
+ * its schema from schema.sql carries neither of the markers written here.
+ * One sqlite_master read, and nothing at all when no delete trigger exists:
+ * without one a DELETE cannot touch the index. Runs before every DELETE on
+ * dns_logs, so a clear-out no longer depends on a search having happened first.
+ * @param {D1Like} logs @returns {Promise<void>}
+ */
+export async function ensureFtsDeleteGuard(logs) {
+  const trig = await logs
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'dns_logs_fts_ad'")
+    .first()
+    .catch(() => null);
+  if (!trig || String(trig.sql || '').includes('fts_cutoff')) return;
+
+  // Every row at or after the cutoff is indexed: the 72 h backfill window
+  // (once it ran) plus everything the insert trigger has seen since. Without a
+  // backfill marker nothing pre-existing is known to be indexed, so the horizon
+  // is "rows created from now on" — the conservative direction: too late a
+  // cutoff only leaves index entries behind, too early one fails deletes.
+  const backfilled = await logs.prepare("SELECT 1 AS ok FROM d1_meta WHERE k = 'fts_backfill'").first().catch(() => null);
+  const cutoff = backfilled ? Date.now() - FTS_BACKFILL_MS : Date.now();
+  await runBatch(logs, [
+    logs.prepare('CREATE TABLE IF NOT EXISTS d1_meta (k TEXT PRIMARY KEY, v TEXT)'),
+    /** @type {D1Statement} */ (logs.prepare("INSERT OR IGNORE INTO d1_meta (k, v) VALUES ('fts_cutoff', ?)").bind(String(cutoff))),
+    logs.prepare('DROP TRIGGER IF EXISTS dns_logs_fts_ad'),
+    logs.prepare(FTS_AD_TRIGGER_SQL),
+  ]);
+}
+
 /** Create the FTS index, its sync triggers and the bounded backfill, once.
  * @param {D1Like} logs @returns {Promise<void>} */
 function ensureLogsFts(logs) {
   if (logsFtsReady) return logsFtsReady;
   logsFtsReady = (async () => {
+    const cutoff = Date.now() - FTS_BACKFILL_MS;
     await runBatch(logs, [
       logs.prepare("CREATE VIRTUAL TABLE IF NOT EXISTS dns_logs_fts USING fts5(domain, content='dns_logs', content_rowid='id', tokenize='trigram')"),
       logs.prepare('CREATE TABLE IF NOT EXISTS d1_meta (k TEXT PRIMARY KEY, v TEXT)'),
       logs.prepare("CREATE TRIGGER IF NOT EXISTS dns_logs_fts_ai AFTER INSERT ON dns_logs BEGIN INSERT INTO dns_logs_fts(rowid, domain) VALUES (new.id, new.domain); END"),
-      logs.prepare("CREATE TRIGGER IF NOT EXISTS dns_logs_fts_ad AFTER DELETE ON dns_logs BEGIN INSERT INTO dns_logs_fts(dns_logs_fts, rowid, domain) VALUES ('delete', old.id, old.domain); END"),
+      logs.prepare(FTS_AD_TRIGGER_SQL),
     ]);
     const done = await logs.prepare("SELECT v FROM d1_meta WHERE k = 'fts_backfill'").first();
     if (!done) {
@@ -227,11 +279,15 @@ function ensureLogsFts(logs) {
       // that budget. Older rows stay outside FTS search; everything inserted
       // after the trigger exists is indexed automatically.
       await runBatch(logs, [
-        /** @type {D1Statement} */ (logs.prepare('INSERT INTO dns_logs_fts(rowid, domain) SELECT id, domain FROM dns_logs WHERE ts >= ?')
-          .bind(Date.now() - 3 * 86400000)),
+        /** @type {D1Statement} */ (logs.prepare('INSERT INTO dns_logs_fts(rowid, domain) SELECT id, domain FROM dns_logs WHERE ts >= ?').bind(cutoff)),
         logs.prepare("INSERT INTO d1_meta (k, v) VALUES ('fts_backfill', '1')"),
       ]);
     }
+    // Open the delete guard only once the backfill is in; an existing older
+    // cutoff is kept — it is still true.
+    await runBatch(logs, [/** @type {D1Statement} */ (logs.prepare("INSERT OR IGNORE INTO d1_meta (k, v) VALUES ('fts_cutoff', ?)").bind(String(cutoff)))]);
+    // The batch above cannot replace a legacy unguarded delete trigger.
+    await ensureFtsDeleteGuard(logs);
   })();
   logsFtsReady.catch(() => { logsFtsReady = null; }); // retry on next request
   return logsFtsReady;
@@ -289,7 +345,7 @@ async function statsPayload(logs) {
 function settingsPatch(source, current = {}) {
   /** @type {Partial<FilterSettings>} */
   const patch = {};
-  const BOOL_KEYS = /** @type {const} */ (['rebindProtection', 'idnBlock', 'tldBlock', 'keywordBlock', 'regexBlock', 'logPassed', 'upstreamFailover', 'cnameUncloaking', 'tifProtection', 'blocklistNsfw', 'blocklistSocial', 'blocklistGambling', 'blocklistDoh', 'blocklistDynDns', 'blocklistHoster']);
+  const BOOL_KEYS = /** @type {const} */ (['rebindProtection', 'idnBlock', 'tldBlock', 'keywordBlock', 'regexBlock', 'logPassed', 'upstreamFailover', 'minCacheTtl', 'cnameUncloaking', 'tifProtection', 'blocklistNsfw', 'blocklistSocial', 'blocklistGambling', 'blocklistDoh', 'blocklistDynDns', 'blocklistHoster']);
   for (const k of BOOL_KEYS) {
     if (typeof source[k] === 'boolean') patch[k] = source[k]; // k is a boolean key
   }
@@ -895,6 +951,7 @@ export async function handleApi(request, env, url, ctx) {
     if (path.startsWith('/api/logs/') && request.method === 'DELETE') {
       const id = path.slice('/api/logs/'.length);
       if (!/^\d+$/.test(id)) return json({ error: 'bad id' }, { status: 400 });
+      await ensureFtsDeleteGuard(logs);
       await logs.prepare('DELETE FROM dns_logs WHERE id = ?').bind(parseInt(id, 10)).run();
       return json({ ok: true });
     }
@@ -954,6 +1011,7 @@ export async function handleApi(request, env, url, ctx) {
         if (!cond && url.searchParams.get('clear') !== '1') {
           return json({ error: 'use ?clear=1 to delete all logs' }, { status: 400 });
         }
+        await ensureFtsDeleteGuard(logs);
         await logs.prepare('DELETE FROM dns_logs' + cond).bind(...args).run();
         return json({ ok: true });
       }

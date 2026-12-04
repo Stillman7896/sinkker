@@ -27,9 +27,19 @@ CREATE VIRTUAL TABLE IF NOT EXISTS dns_logs_fts USING fts5(
   domain, content='dns_logs', content_rowid='id', tokenize='trigram'
 );
 CREATE TABLE IF NOT EXISTS d1_meta (k TEXT PRIMARY KEY, v TEXT);
+-- Rows from before this line are not in the index: the horizon below tells the
+-- delete trigger which rows are, so a DELETE never asks FTS to drop a rowid it
+-- never indexed ('database disk image is malformed' aborts the statement).
+-- Applied on a fresh database the horizon is simply "from now on"; the worker
+-- lowers it once its own backfill has run.
+INSERT OR IGNORE INTO d1_meta (k, v) VALUES ('fts_cutoff', CAST(strftime('%s','now') AS INTEGER) * 1000);
 CREATE TRIGGER IF NOT EXISTS dns_logs_fts_ai AFTER INSERT ON dns_logs BEGIN
   INSERT INTO dns_logs_fts(rowid, domain) VALUES (new.id, new.domain);
 END;
-CREATE TRIGGER IF NOT EXISTS dns_logs_fts_ad AFTER DELETE ON dns_logs BEGIN
+-- IF NOT EXISTS: an older unguarded trigger stays put here, the worker swaps it
+-- for this one on the first log delete (or first search) after the upgrade.
+CREATE TRIGGER IF NOT EXISTS dns_logs_fts_ad AFTER DELETE ON dns_logs
+  WHEN old.ts >= (SELECT CAST(v AS INTEGER) FROM d1_meta WHERE k = 'fts_cutoff')
+BEGIN
   INSERT INTO dns_logs_fts(dns_logs_fts, rowid, domain) VALUES ('delete', old.id, old.domain);
 END;

@@ -26,7 +26,7 @@ import { TextSetStore, normalizeKeyword, normalizeRegex, DATA_VERSION_KEY } from
 import { runQueryFilters, privateAnswerIP, BLOCKED_QUERY_STATUSES, RegexEngine } from './filters.js';
 import { resolveUpstream, resolveFallback } from './upstream.js';
 import { odohForward } from './odoh.js';
-import { handleApi, isConfigured, safeEqual } from './dashboard.js';
+import { handleApi, isConfigured, safeEqual, ensureFtsDeleteGuard } from './dashboard.js';
 import {
   Buf,
   parseQuestion,
@@ -34,6 +34,7 @@ import {
   buildRefusedResponse,
   buildAnswerResponse,
   minTtl,
+  enforceMinTtl,
   cnameChain,
   base64urlDecode,
   ednsDo,
@@ -47,6 +48,7 @@ const FETCHED_AT_HEADER = 'x-blocklist-fetched-at';
 const BLOCKED_MAX_AGE = 300; // filter-list / policy blocks: rarely unblocked
 const RULE_MAX_AGE = 30;     // custom allow/deny: user edits stay snappy
 const NEGATIVE_MAX_AGE = 60; // NXDOMAIN/NODATA from upstream: short, re-checks soon
+const MIN_CACHE_TTL_S = 300; // settings.minCacheTtl: floor for upstream TTLs (5 min)
 const RESP_CACHE_MAX = 2048; // isolate answer-cache cap (entries)
 const CACHE_ORIGIN = 'https://answer.cache/';
 const PRUNE_EVERY = 500; // opportunistic D1 retention batch size
@@ -754,6 +756,9 @@ async function logQuery(env, domain, status, filter, qtype, retentionDays, clien
     // Throttled to every PRUNE_EVERY inserts so the extra write only fires
     // on a busy isolate, never on a cold query.
     if (retentionDays > 0 && logCount % PRUNE_EVERY === 0) {
+      // Rows past the cutoff predate the search index more often than not;
+      // the delete trigger must be able to tell before the statement runs.
+      await ensureFtsDeleteGuard(env.LOGS);
       await env.LOGS
         .prepare('DELETE FROM dns_logs WHERE ts < ?')
         .bind(Date.now() - retentionDays * 86400000)
@@ -805,6 +810,9 @@ function configEpoch(settings, upstream, fallback) {
     (settings.keywordBlock ? 1 : 0) +
     (settings.regexBlock ? 1 : 0) +
     (settings.cnameUncloaking ? 1 : 0) +
+    // The TTL floor rewrites answer bytes, so answers cached under the old
+    // setting must never be served again either.
+    (settings.minCacheTtl ? 1 : 0) +
     // The blocked answer itself is cached, so changing its shape (NXDOMAIN vs
     // null IP ...) must rotate the epoch — otherwise a cached NXDOMAIN would
     // keep answering for up to BLOCKED_MAX_AGE after the setting changed.
@@ -823,13 +831,15 @@ function configEpoch(settings, upstream, fallback) {
  * answer records) are cached briefly — long enough to cut upstream load,
  * short enough to pick up a new record — anything else honours its own
  * record TTLs via minTtl().
- * @param {Uint8Array} answer @returns {number} seconds
+ * @param {Uint8Array} answer @param {number} [floor] seconds the answer must stay cacheable
+ *   (settings.minCacheTtl); 0 keeps upstream's own policy
+ * @returns {number} seconds
  */
-function answerTtl(answer) {
+function answerTtl(answer, floor = 0) {
   const rcode = answer[3] & 0x0f;
   const answers = (answer[6] << 8) | answer[7];
-  if (rcode === 3 || (rcode === 0 && answers === 0)) return NEGATIVE_MAX_AGE;
-  return minTtl(answer);
+  const own = rcode === 3 || (rcode === 0 && answers === 0) ? NEGATIVE_MAX_AGE : minTtl(answer);
+  return Math.max(own, floor);
 }
 
 /**
@@ -951,6 +961,9 @@ async function handleQuery(queryBuf, env, ctx, client = null) {
   const logPassed = settings.logPassed !== false; // tolerate pre-toggle blobs
   const upstream = resolveUpstream(settings, env);
   const fallback = resolveFallback(upstream, settings, env);
+  // Upstream answers are cached at least this long when the setting is on —
+  // 0 leaves the upstream's own TTL policy untouched.
+  const ttlFloor = settings.minCacheTtl ? MIN_CACHE_TTL_S : 0;
 
   const key = answerCacheKey(configEpoch(settings, upstream, fallback), q.name, q.qtype, ednsDo(queryBuf));
   const qid = (queryBuf[0] << 8) | queryBuf[1];
@@ -994,7 +1007,8 @@ async function handleQuery(queryBuf, env, ctx, client = null) {
 
   // allow | none -> forward upstream
   try {
-    const answer = await forwardToUpstream(queryBuf, upstream, fallback);
+    let answer = await forwardToUpstream(queryBuf, upstream, fallback);
+    if (ttlFloor) answer = enforceMinTtl(answer, ttlFloor);
 
     if (verdict.status === 'none' && settings.rebindProtection) {
       const priv = privateAnswerIP(answer);
@@ -1028,7 +1042,7 @@ async function handleQuery(queryBuf, env, ctx, client = null) {
     if (logPassed) {
       await bg(ctx, logQuery(env, q.name, verdict.status, verdict.filter, q.qtype, retention, client));
     }
-    return respond(answer, key, answerTtl(answer), ctx);
+    return respond(answer, key, answerTtl(answer, ttlFloor), ctx);
   } catch {
     // Upstream unavailable — never break DNS.
   }

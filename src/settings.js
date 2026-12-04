@@ -35,6 +35,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   upstreamRelay: '',      // relay URI template for an ODoH provider
   upstreamFailover: true, // retry a fallback DoH server when the primary fails
   upstreamFallbackUrl: '', // custom fallback DoH URL; '' = built-in alternate provider
+  minCacheTtl: false, // raise every upstream TTL below 5 min to 300 s (answer + cache)
   blockedResponse: 'nxdomain', // blocked query response type: nxdomain, refused, null_ip, nodata
   // Blocklist subscriptions (see blocklist.js):
   //   null  -> not chosen yet: the single URL from env.BLOCKLIST_URL

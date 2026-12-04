@@ -85,6 +85,8 @@ interface FilterSettings {
   upstreamFailover: boolean;
   /** Custom fallback DoH URL; '' uses a built-in alternate provider. */
   upstreamFallbackUrl: string;
+  /** Raise upstream answer TTLs below 300 s to 300 s (answer records and cache). */
+  minCacheTtl: boolean;
   /** What a blocked query answers with: 'nxdomain' | 'refused' | 'null_ip' | 'nodata'. */
   blockedResponse: BlockedResponseType;
   /**

@@ -54,6 +54,11 @@ const TOGGLES = [
   },
 ];
 
+const TTL_TOGGLE = {
+  key: 'minCacheTtl',
+  label: 'Minimum cache TTL',
+};
+
 const retention = ref(state.settings ? String(state.settings.logRetentionDays) : '30');
 const retentionError = ref('');
 
@@ -560,6 +565,18 @@ async function removeRoute(route) {
               {{ fallbackProblem || t('Leave empty to use the built-in alternate provider. The fallback answers in place of the primary only after the primary fails; NXDOMAIN from the primary is a real answer and is never retried.') }}
             </p>
           </div>
+        </div>
+
+        <!-- Minimum cache TTL -->
+        <div class="mt-3 rounded-md border border-line bg-raised px-3.5 py-3">
+          <ToggleSwitch
+            class="!py-0"
+            :model-value="Boolean(state.settings?.minCacheTtl)"
+            :label="t(TTL_TOGGLE.label)"
+            :effect="t('Raise an upstream TTL below 300 s to 300 s — in the answer and in the cache — so short-TTL resolvers are not re-asked every 30 s. A record that really changes that fast may answer for up to 5 minutes.')"
+            busy-key="set.minCacheTtl"
+            @update:model-value="toggle(TTL_TOGGLE, $event)"
+          />
         </div>
 
         <!-- Probe result -->

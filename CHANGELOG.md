@@ -44,6 +44,15 @@ versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Clearing the log no longer fails with a 500.** `DELETE /api/logs?clear=1`
+  and `DELETE /api/logs/:id` broke as soon as the log search index existed, and
+  the retention prune failed silently for the same reason: its delete trigger
+  asked FTS to drop rowids the 72-hour backfill never indexed, and that error
+  (`database disk image is malformed`) aborts the whole statement. The trigger
+  now only maintains rows at or after `fts_cutoff` in `d1_meta` — the horizon
+  written when the index is bootstrapped — before every log delete; an existing
+  deployment's unguarded trigger is swapped for the guarded one on the first
+  delete or search.
 - **`merged entries exceed the free-plan ceiling`** — the merged total is now
   checked *between* subscriptions with the actual numbers in the message, and
   `BLOCKLIST_ENTRY_LIMIT` moved from 800,000 to 1,000,000 (the build peaks near
@@ -52,6 +61,11 @@ versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Minimum cache TTL toggle** (`minCacheTtl`, default off): an upstream TTL
+  below 300 s is raised to 300 s — in the answer records (the EDNS OPT record
+  is never touched) and in the cache `max-age` — so a resolver publishing
+  30–60 s TTLs is not re-asked every half minute. Off by default, because a
+  record that genuinely changes that fast may then answer for up to 5 minutes.
 - **Threat feed (TIF) blocking** (`tifProtection`, default off): optional layer
   backed by the HaGeZi TIF list (Threat Intelligence Feeds, ~1.4M entries of
   malware, phishing and scam domains). The list exceeds the free-plan CPU

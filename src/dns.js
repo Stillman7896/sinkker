@@ -436,6 +436,61 @@ export function minTtl(respBuf) {
   return Math.min(min, 3600);
 }
 
+/** EDNS0 OPT: its "TTL" field is ext-rcode/version/flags, never a lifetime. */
+const OPT_TYPE = 41;
+
+/**
+ * Raise every record TTL below `floor` to `floor` (settings.minCacheTtl), so
+ * an upstream publishing 30-60 s TTLs is cached for at least that long by us
+ * and by whoever asks us. OPT is left alone, and a message that does not walk
+ * to its end is returned untouched — better to keep the upstream bytes than
+ * to hand out a half-rewritten answer.
+ * @param {Uint8Array} respBuf
+ * @param {number} floor seconds; 0 (or less) returns the buffer unchanged
+ * @returns {Uint8Array} a copy when anything was raised, else the input
+ */
+export function enforceMinTtl(respBuf, floor) {
+  if (!respBuf || respBuf.length < 12 || !(floor > 0)) return respBuf;
+
+  const qd = (respBuf[4] << 8) | respBuf[5];
+  const totalRR =
+    ((respBuf[6] << 8) | respBuf[7]) +
+    ((respBuf[8] << 8) | respBuf[9]) +
+    ((respBuf[10] << 8) | respBuf[11]);
+
+  let off = 12;
+  for (let i = 0; i < qd; i++) {
+    off = skipName(respBuf, off);
+    if (off < 0 || off + 4 > respBuf.length) return respBuf;
+    off += 4;
+  }
+
+  const out = respBuf.slice();
+  let touched = false;
+  for (let i = 0; i < totalRR; i++) {
+    off = skipName(respBuf, off);
+    if (off < 0 || off + 10 > respBuf.length) return respBuf;
+    const type = (respBuf[off] << 8) | respBuf[off + 1];
+    const rdlen = (respBuf[off + 8] << 8) | respBuf[off + 9];
+    if (off + 10 + rdlen > respBuf.length) return respBuf;
+    if (type !== OPT_TYPE) {
+      // Open-coded like minTtl(): works on Buf and plain Uint8Array alike.
+      const ttl =
+        respBuf[off + 4] * 0x1000000 +
+        ((respBuf[off + 5] << 16) | (respBuf[off + 6] << 8) | respBuf[off + 7]);
+      if (ttl < floor) {
+        out[off + 4] = (floor >>> 24) & 0xff;
+        out[off + 5] = (floor >>> 16) & 0xff;
+        out[off + 6] = (floor >>> 8) & 0xff;
+        out[off + 7] = floor & 0xff;
+        touched = true;
+      }
+    }
+    off += 10 + rdlen;
+  }
+  return touched ? out : respBuf;
+}
+
 /**
  * True when the query carries an EDNS OPT record with the DO (DNSSEC OK) bit.
  * Used to split the answer cache: a validating client must not be served a
